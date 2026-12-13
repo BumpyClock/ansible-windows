@@ -85,6 +85,7 @@ public sealed class RecordTakeSessionTests
         await factory.Started.Task;
         take.Update(new("click", false, "click"));
         var inkAt = Stopwatch.GetTimestamp();
+        SpinWait.SpinUntil(() => Stopwatch.GetTimestamp() > inkAt);
         take.Update(new("click this button", false, "click this button"));
         factory.Burst!(new(1, inkAt));
         var text = (await take.PrepareAsync(new("click this button", "click this button"))).Text;
