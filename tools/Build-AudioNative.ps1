@@ -10,7 +10,7 @@ param(
     [string]$NativeDirectory = "",
     [ValidateSet("x64", "arm64")]
     [string]$Architecture = "x64",
-    # Pinned GGML requires Clang for ARM. Use an x64-hosted clang-cl with the VS ARM64 SDK/libraries.
+    # Pinned GGML requires clang-cl with the VS ARM64 SDK and libraries.
     [string]$ClangCompiler = ""
 )
 
@@ -107,9 +107,9 @@ if ($StageRuntimeOnly -or $VerifyRuntimeOnly) {
     $sourcePatches = Assert-RecipeMatchesCurrentExpectations $record
     $sdkVersion = $record.vulkan_sdk
 }
-if (-not [Environment]::Is64BitProcess -or
-    [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [Runtime.InteropServices.Architecture]::X64) {
-    throw "Native builds and PE verification require a Windows x64 host, including ARM64 cross-compilation."
+$hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+if (-not $IsWindows -or -not [Environment]::Is64BitProcess -or $hostArchitecture -notin @("X64", "Arm64")) {
+    throw "Native builds and PE verification require 64-bit PowerShell 7 on Windows x64 or ARM64."
 }
 
 $installer = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer"
@@ -369,21 +369,22 @@ if ($Architecture -eq "arm64") {
         throw "Visual Studio C++ ARM64 build tools are missing. Required: $vcvars and $armCompiler. No workloads were installed."
     }
     if (-not $ClangCompiler) {
-        $vsClang = Join-Path $vs "VC\Tools\Llvm\x64\bin\clang-cl.exe"
-        $pathClang = Get-Command clang-cl.exe -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $vsClang) { $ClangCompiler = $vsClang }
-        elseif ($pathClang) { $ClangCompiler = $pathClang.Source }
+        $ClangCompiler = @(
+            if ($hostArchitecture -eq "Arm64") { Join-Path $vs "VC\Tools\Llvm\arm64\bin\clang-cl.exe" }
+            Join-Path $vs "VC\Tools\Llvm\x64\bin\clang-cl.exe"
+            (Get-Command clang-cl.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
     }
     if (-not $ClangCompiler -or -not (Test-Path -LiteralPath $ClangCompiler -PathType Leaf)) {
-        throw "ARM64 audio.cpp requires x64-hosted clang-cl.exe; pinned GGML rejects MSVC for ARM. Visual Studio C++ Clang tools are missing ($vs\VC\Tools\Llvm\x64\bin\clang-cl.exe). Pass -ClangCompiler <clang-cl.exe> for an existing compiler. No workloads were installed."
+        throw "ARM64 audio.cpp requires clang-cl.exe. Install Visual Studio C++ Clang tools or pass -ClangCompiler <clang-cl.exe>."
     }
     # Match CMake's cached path spelling so a repeated configure keeps the same compiler identity.
     $ClangCompiler = [IO.Path]::GetFullPath($ClangCompiler).Replace('\', '/')
     $compilerHeaders = & $dumpbin /nologo /headers $ClangCompiler
-    if ($LASTEXITCODE -ne 0 -or -not ($compilerHeaders -match '^\s+8664 machine \(')) {
-        throw "ARM64 cross-compilation requires an x64-hosted clang-cl.exe. The compiler was not executed: $ClangCompiler."
+    $compilerMachine = if ($hostArchitecture -eq "Arm64") { "8664|AA64" } else { "8664" }
+    if ($LASTEXITCODE -ne 0 -or -not ($compilerHeaders -match "^\s+($compilerMachine) machine \(")) {
+        throw "A 64-bit clang-cl.exe compatible with Windows $hostArchitecture is required. The compiler was not executed: $ClangCompiler."
     }
-    # Set the target system so CMake never tries to execute an ARM64 feature probe on this x64 host.
     # Baseline ARMv8-A includes NEON. No dot-product, FP16 arithmetic, i8mm, SVE or host ISA tuning.
     # Disable OpenMP explicitly rather than depend on an unqualified ARM64 libomp distribution.
     $architectureFlags = "-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64 " +

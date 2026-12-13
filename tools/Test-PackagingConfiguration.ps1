@@ -7,7 +7,9 @@ $project = Join-Path $root 'Ansible/Ansible.csproj'
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'Visual Studio with MSBuild and the C++ workload is required.' }
-$msbuild = Join-Path $vs 'MSBuild/Current/Bin/amd64/MSBuild.exe'
+$armHost = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'
+$msbuildRelativePath = if ($armHost) { 'MSBuild\Current\Bin\arm64\MSBuild.exe' } else { 'MSBuild\Current\Bin\amd64\MSBuild.exe' }
+$msbuild = Join-Path $vs $msbuildRelativePath
 
 # Execute both production discovery blocks with a fake installer, without staging or building.
 foreach ($script in @('Publish-Ansible.ps1', 'Build-AudioNative.ps1')) {
@@ -20,11 +22,12 @@ $buildFunction = $publishAst.Find({ param($node)
 }, $true)
 $statements = if ($buildFunction) { @($buildFunction.Body.EndBlock.Statements) } else { @($publishAst.EndBlock.Statements) }
 $selectionStart = @($statements | Where-Object { $_.Extent.Text -match '^\[string\[\]\]\$vcComponents\s*=' })
-$endPattern = if ($buildFunction) { '^\$vcvars\s*=' } else { '^\$toolset\s*=' }
+$endPattern = if ($buildFunction) { '^\$msbuild\s*=' } else { '^\$toolset\s*=' }
 $selectionEnd = @($statements | Where-Object { $_.Extent.Text -match $endPattern })
 if ($selectionStart.Count -ne 1 -or $selectionEnd.Count -ne 1) { throw "Cannot locate the $script toolchain discovery block." }
+$endOffset = if ($buildFunction) { $selectionEnd[0].Extent.EndOffset } else { $selectionEnd[0].Extent.StartOffset }
 $selection = [scriptblock]::Create($publishAst.Extent.Text.Substring(
-    $selectionStart[0].Extent.StartOffset, $selectionEnd[0].Extent.StartOffset - $selectionStart[0].Extent.StartOffset))
+    $selectionStart[0].Extent.StartOffset, $endOffset - $selectionStart[0].Extent.StartOffset))
 $x64Component = 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
 $arm64Component = 'Microsoft.VisualStudio.Component.VC.Tools.ARM64'
 $latestX64 = @{ Path = 'newer-x64-only'; Components = @($x64Component) }
@@ -57,6 +60,12 @@ foreach ($case in @(
         try { . $selection } catch { $failure = $_.Exception.Message }
         if ($case.Expected) {
             if ($failure -or $vs -ne $case.Expected) { throw "Wrong $Architecture toolchain selection. Selected '$vs'; error '$failure'." }
+            if ($buildFunction) {
+                $targets = if ($armHost) { @{ arm64 = 'arm64'; x64 = 'arm64_x64' } } else { @{ arm64 = 'x64_arm64'; x64 = 'x64' } }
+                if ($msbuild -ne (Join-Path $vs $msbuildRelativePath) -or $vcTarget -ne $targets[$Architecture]) {
+                    throw "Wrong build tools for $Architecture packaging. Selected '$msbuild' and '$vcTarget'."
+                }
+            }
         } else {
             if (-not $failure -or $failure -notlike "*required for $Architecture native builds and packaging*") {
                 throw "Missing $Architecture toolchain was not identified: $failure"

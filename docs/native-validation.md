@@ -27,14 +27,14 @@ Only family `nemotron_3_diar` may be `diar`.
 
 ## ARM64 qualification
 
-Cross-publish the probe on the x64 build host with the VS ARM64 toolchain installed:
+Publish the probe on Windows ARM64 or cross-publish on Windows x64 with the VS ARM64 toolchain installed:
 
 ```powershell
 dotnet publish .\Ansible.Probe -c Release -r win-arm64 --self-contained true `
   -p:PublishAot=true -o .\.runtime\arm64-probe
 ```
 
-On an ARM64 Windows device, copy the published probe directory, the complete
+If using a separate ARM64 Windows device, copy the published probe directory, the complete
 `.runtime\native-arm64` directory, the public sample, catalog, and selected model
 weights. Keep the relative layout below, or adjust the paths explicitly.
 Run these commands on that device, not the x64 cross-build host:
@@ -346,10 +346,12 @@ microphone/video acoustic synchronization or physical multi-monitor behavior.
   minutes. WAV input is limited to five minutes, 100 MiB on disk, and 64 MiB of
   decoded floats. Native calls can outlast these deadlines while cleanup waits.
 - ARM64 CPU/Vulkan audio.cpp, capture helpers, DeviceProbe, and the NativeAOT MSIX bundle
-  cross-compiled successfully on Windows x64. No ARM64 executable was run.
-  ARM64 uses ARMv8-A/NEON without OpenMP; model throughput is unmeasured.
-  Run recognition, capture, insertion, and clean-machine checks on ARM64 before
-  shipping that architecture. See [ARM64 builds](development.md#arm64-cross-build).
+  cross-compiled successfully on Windows x64. On Windows 11 ARM64 (NVIDIA RTX Spark N1X),
+  the ARM64 NativeAOT probe transcribed the public sample with `nemotron-asr-0.6b-q8`
+  on CPU. WAV and paced streaming each returned 28 words, with previews during input.
+  This covers one model and device using ARMv8-A/NEON without OpenMP.
+  Run capture, insertion, and clean-machine checks before shipping.
+  See [ARM64 builds](development.md#arm64-builds).
   ARM64 Vulkan execution remains unqualified. NPU inference is not implemented. Clean-machine deployment
   and physical microphone-driver failure behavior remain unqualified.
 

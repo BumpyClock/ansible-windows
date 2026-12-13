@@ -7,7 +7,7 @@ and known backend failures.
 
 ## Requirements
 
-- Windows x64, the .NET 10 SDK, and PowerShell 7 for native build and publish scripts.
+- Windows x64 or Windows 11 ARM64, a .NET SDK that targets .NET 10, and PowerShell 7.
 - Visual Studio with Desktop development with C++ and single-project MSIX tooling.
 - Git and `curl.exe` for source and model downloads.
 - For the default Vulkan build: a Vulkan SDK with `Bin\glslc.exe`. The build
@@ -16,7 +16,7 @@ and known backend failures.
 The x64 native runtime requires AVX2, FMA, F16C, BMI1/BMI2, and OS-enabled AVX
 state, including when GPU inference is selected. A compatible Vulkan driver is
 required for GPU recognition; a CPU-only build does not need the Vulkan SDK.
-ARM64 cross-builds require additional tools listed below. x86 is unsupported.
+ARM64 builds require additional tools listed below. x86 is unsupported.
 
 ## Prepare the runtime
 
@@ -63,13 +63,17 @@ folder. The app package includes the runtime and public sample; it excludes
 model weights. Select `.runtime\models` through **Speech models > More options >
 Model folder… > Choose folder** to use setup's weights in the packaged app.
 
-## ARM64 cross-build
+## ARM64 builds
 
-Build on Windows x64 with the Visual Studio C++ ARM64 build tools and an
-x64-hosted `clang-cl.exe`. Pinned GGML rejects MSVC's ARM compiler. The native
-script finds Visual Studio's x64 Clang tools or `clang-cl.exe` on PATH.
+Build on Windows 11 ARM64 or cross-compile on Windows x64. Install the Visual
+Studio C++ x64 and ARM64 build tools and C++ Clang tools. Pinned GGML rejects
+MSVC's ARM compiler. The script checks Visual Studio's Clang tools before
+searching PATH. Windows ARM64 can run native ARM64 Clang or x64 Clang.
+The pinned CMake and Ninja executables still use x64 emulation on ARM64.
 Use `-ClangCompiler <path>` to select an existing portable compiler.
-The cross-build was checked with LLVM 21.1.8 and MSVC libraries 14.51.36231.
+The x64 cross-build used LLVM 21.1.8 and MSVC libraries 14.51.36231.
+The Windows ARM64 CPU build used Visual Studio 2026, ARM64 Clang 22.1.3,
+MSVC libraries 14.52.37025 and the ARM64 .NET 11 SDK targeting .NET 10.
 
 ```powershell
 .\tools\Build-AudioNative.ps1 -Architecture arm64 -Backend cpu
