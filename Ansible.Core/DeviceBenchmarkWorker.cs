@@ -146,7 +146,6 @@ public sealed partial class NativeAudioEngine
     internal static double MeasureMeetingSample(byte[] pcm,
         Func<ChannelReader<MeetingAudioPacket>, IProgress<TranscriptUpdate>, TranscriptUpdate> process)
     {
-        // Both recognizers receive the public speech over one shared timeline.
         var packet = new MeetingAudioPacket(pcm, pcm);
         var audio = SampleReader(packet);
         var live = new HashSet<MeetingAudioSource>();

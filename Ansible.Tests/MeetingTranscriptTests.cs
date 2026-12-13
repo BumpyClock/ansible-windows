@@ -20,6 +20,7 @@ public sealed class MeetingTranscriptTests
         Assert.Equal(2, final.Count);
         Assert.Equal("Good morning", final[1].Text);
         Assert.Equal(15, final[1].EndSeconds);
+        Assert.All(final, turn => Assert.Equal(MeetingAudioSource.Playback, turn.Source));
         Assert.All(final, turn => Assert.False(turn.IsProvisional));
         Assert.Equal("Good", second[1].Text);
     }

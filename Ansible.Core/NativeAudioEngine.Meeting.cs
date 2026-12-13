@@ -107,7 +107,7 @@ public sealed partial class NativeAudioEngine
         var microphoneSpeech = ReadResult(microphoneResult, family, token) with { ProcessedSamples = offset };
         var local = ToMicrophoneUpdate(microphoneSpeech, ReadSpeechWordTimings(microphoneResult, family, microphoneSpeech.SpeechText,
             offset, token, meeting: true), microphoneFallback, true);
-        var finalTurns = TagPlayback(remote).SpeakerTurns!.Concat(TagMicrophone(local).SpeakerTurns!)
+        var finalTurns = remote.SpeakerTurns!.Concat(local.SpeakerTurns!)
             .OrderBy(turn => turn.StartSeconds).ThenBy(turn => turn.Source).ToArray();
         var finalSpeech = MergeSpeech(finalTurns);
         return new(finalSpeech, true, finalSpeech) { ProcessedSamples = offset, SpeakerTurns = finalTurns };
@@ -120,8 +120,8 @@ public sealed partial class NativeAudioEngine
             Push(microphoneSession, microphoneBuffer.AsSpan(0, bytes), offset, family, microphoneTranscript, microphoneProgress, token,
                 meeting: true);
             offset += bytes / 2;
-            var playback = latestPlayback is null ? [] : TagPlayback(latestPlayback).SpeakerTurns ?? [];
-            var microphone = latestMicrophone is null ? [] : TagMicrophone(latestMicrophone).SpeakerTurns ?? [];
+            var playback = latestPlayback?.SpeakerTurns ?? [];
+            var microphone = latestMicrophone?.SpeakerTurns ?? [];
             var turns = playback.Concat(microphone).Where(turn => turn.EndSeconds * 16000 <= offset)
                 .OrderBy(turn => turn.StartSeconds).ThenBy(turn => turn.Source).ToArray();
             var speech = MergeSpeech(turns);
@@ -175,20 +175,13 @@ public sealed partial class NativeAudioEngine
         return preferred > 0 ? preferred : 1600;
     }
 
-    private static TranscriptUpdate TagPlayback(TranscriptUpdate update) => update.SpeakerTurns is null ? update : update with
-    { SpeakerTurns = update.SpeakerTurns.Select(turn => turn with { Source = MeetingAudioSource.Playback }).ToArray() };
-
-    private static TranscriptUpdate TagMicrophone(TranscriptUpdate update) => update.SpeakerTurns is null ? update : update with
-    { SpeakerTurns = update.SpeakerTurns.Select(turn => turn with { SpeakerId = "You", Source = MeetingAudioSource.Microphone }).ToArray() };
-
     private static TranscriptUpdate ToPlaybackUpdate(RecognitionResult result, MeetingTranscript transcript, bool final) =>
         ToPlaybackUpdate(new(result.DisplayText, final, result.SpeechText) { ProcessedSamples = result.ProcessedSamples }, transcript);
 
     internal static TranscriptUpdate ToPlaybackUpdate(TranscriptUpdate update, MeetingTranscript transcript)
     {
         var turns = string.IsNullOrWhiteSpace(update.SpeechText) ? [] : transcript.Update(update.Text,
-            (update.ProcessedSamples ?? 0) / 16000d, update.IsFinal).Select(turn => turn with
-            { Source = MeetingAudioSource.Playback }).ToArray();
+            (update.ProcessedSamples ?? 0) / 16000d, update.IsFinal);
         ValidateFinalSpeech(update, turns);
         return update with { SpeakerTurns = turns };
     }

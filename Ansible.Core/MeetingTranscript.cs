@@ -35,7 +35,7 @@ public sealed partial class MeetingTranscript
             // Native text has no word times. Retain approximate processing-window bounds across cumulative updates.
             turns[index] = new MeetingTurn(item.SpeakerId, previous?.StartSeconds ?? _processedSeconds,
                 previous?.Text == item.Text ? previous.EndSeconds : processedSeconds, item.Text, !isFinal && index == parsed.Count - 1)
-                { TimingQuality = MeetingTimingQuality.Chunk };
+                { TimingQuality = MeetingTimingQuality.Chunk, Source = MeetingAudioSource.Playback };
         }
         _processedSeconds = processedSeconds;
         _turns = turns;

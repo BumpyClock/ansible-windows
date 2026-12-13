@@ -471,7 +471,7 @@ public sealed class NemotronSpeakerAttributionTests
 
     private static MeetingTurn Turn(string speaker, double start, double end, string text,
         bool provisional = false, MeetingTimingQuality quality = MeetingTimingQuality.Aligned) =>
-        new(speaker, start, end, text, provisional) { TimingQuality = quality };
+        new(speaker, start, end, text, provisional) { TimingQuality = quality, Source = MeetingAudioSource.Playback };
 
     private sealed class CancelingList<T>(T[] values, CancellationTokenSource cancellation) : IReadOnlyList<T>
     {
