@@ -463,13 +463,11 @@ audio. Unsupported or malformed WAV formats produce an error. App operations
 have a five-minute timeout that includes model preparation; native cleanup can
 continue after cancellation.
 
-The app preloads the selected microphone-capable model and reuses its native session.
-After ten idle minutes it unloads both. Changing the selected model, processor,
-or whether Kroko uses hotwords starts a new preload. Other settings leave the
-idle deadline unchanged. If a preload fails, dictation tries to load the model
-when you start. Microphone capture begins while the model loads, including
-during the first Auto qualification. A bounded backlog keeps early speech.
-If it fills, capture stops with an error.
+Ansible preloads the selected microphone model and reuses its session.
+Both unload after ten idle minutes. Changing the model, processor or Kroko
+hotword mode restarts preloading. Other settings leave the deadline unchanged.
+Dictation retries failed preloads at Start. The microphone buffers early speech
+during loading and Auto qualification. If the buffer fills, capture stops with an error.
 
 ## Recognition settings
 
@@ -623,11 +621,10 @@ does not send text. **Exit** cancels pending cleanup, waits for it to
 stop, and does not start a new cloud cleanup during shutdown. **Clean up wording**
 asks you to confirm the currently saved Settings provider and model. It does not
 edit those values in the meeting window. **Restore original wording** in the
-**More options (...)** menu restores the text from before the first cleanup
-and clears the saved alternate wording. Speaker names and timestamps stay
-intact. Failed, cancelled, or partial cleanup keeps the previous wording.
-Cleanup success and failure are separate from recognition
-errors. Review model output. It can be wrong.
+**More options (...)** menu restores the text from before the first cleanup and clears
+the alternate wording. Names and timestamps stay intact. A failed, cancelled or
+partial cleanup preserves the prior wording. Cleanup errors are separate
+from recognition errors. Review the result for mistakes.
 
 ## Meeting transcripts
 

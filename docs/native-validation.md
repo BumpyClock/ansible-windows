@@ -253,6 +253,30 @@ sample duration. Older single-stream meeting measurements are ignored.
 Dictation keeps its existing cache. Physical capture, Teams, optional timing
 refinement and UI latency require separate checks.
 
+On 2026-12-13, the ARM64 NativeAOT worker from the unsigned MSIX processed
+the same 14.07-second public clip on both channels on an NVIDIA RTX Spark N1X
+(driver 621.24, four CPU threads). Nemotron and Kroko used the Nemotron 3
+Diarization Q8 companion. Kroko used the hotword phrase "Mother Nature".
+Auto selected Vulkan for all three models.
+
+| ASR model | CPU median | Vulkan median | First preparation | Cached preparation |
+| --- | ---: | ---: | ---: | ---: |
+| Nemotron ASR Q8 | 6.52 s | 1.62 s | 47.37 s | 2.33 s |
+| Kroko English 64-L Q8 | 4.42 s | 2.32 s | 31.24 s | 0.83 s |
+| VibeVoice streaming Q4 | Timed out at 150 s | 2.80 s | 184.33 s | 7.42 s |
+
+Preparation includes connecting a Release build of the Core engine, reading
+the clip and preparing the meeting. Each first run started with an empty
+cache. VibeVoice preparation included the CPU timeout. A fresh engine then
+reused each device choice and its measurement timestamp. Both channels
+produced live text and the expected final phrase in all six runs.
+
+In a separate paced Nemotron CPU check, playback carried 126.6 seconds of
+speech and the microphone supplied zeros. The queue peaked at 11 of 300
+packets, the first speaker label arrived at 5.2 seconds and final text
+arrived 1.0 second after input ended. All nine repetitions of the phrase
+were recognized. These checks used one recorded speaker on one device.
+
 Paired Nemotron or Kroko speaker checks use the native DLL, the public sample,
 and the selected ASR plus `nemotron-3-diarization-q8`:
 
