@@ -571,34 +571,26 @@ public sealed class MeetingSession : IAsyncDisposable
         Publish();
     }
 
-    public async Task RenameAsync(string title)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(title);
-        if (title.Trim().Length > 500) throw new ArgumentException("Meeting titles can contain at most 500 characters.");
-        await _commands.WaitAsync();
-        try
-        {
-            lock (_gate) _state = _state with { Version = _state.Version + 1,
-                Document = (_state.Document ?? throw new InvalidOperationException("Start a meeting first.")) with { Title = title.Trim(), UpdatedAt = DateTimeOffset.UtcNow } };
-            Publish();
-            await SaveAsync();
-        }
-        finally { _commands.Release(); }
-    }
+    public Task RenameAsync(string title) => EditLabelsAsync(document => document.Rename(title));
+
+    public Task RenameSpeakerAsync(string id, string name) =>
+        EditLabelsAsync(document => document.RenameSpeaker(id, name));
 
     /// <summary>Imports a verified Teams call title only while the user has left the default title unchanged.</summary>
-    public async Task AdoptTeamsTitleAsync(string title)
+    public Task AdoptTeamsTitleAsync(string title) =>
+        EditLabelsAsync(document => document.Rename(title), onlyWhileUntitled: true);
+
+    private async Task EditLabelsAsync(Func<MeetingDocument, MeetingDocument> edit, bool onlyWhileUntitled = false)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(title);
-        if (title.Trim().Length > 500) throw new ArgumentException("Meeting titles can contain at most 500 characters.");
         await _commands.WaitAsync();
         try
         {
             lock (_gate)
             {
-                if (!_reserved || _state.Document is not { IsUntitled: true } document) return;
+                if (onlyWhileUntitled && (!_reserved || _state.Document is not { IsUntitled: true })) return;
+                var document = _state.Document ?? throw new InvalidOperationException("Start a meeting first.");
                 _state = _state with { Version = _state.Version + 1,
-                    Document = document with { Title = title.Trim(), UpdatedAt = DateTimeOffset.UtcNow } };
+                    Document = edit(document) with { UpdatedAt = DateTimeOffset.UtcNow } };
             }
             Publish();
             await SaveAsync();
@@ -606,31 +598,27 @@ public sealed class MeetingSession : IAsyncDisposable
         finally { _commands.Release(); }
     }
 
-    public async Task ApplyCleanupAsync(IReadOnlyList<string> texts)
+    public Task ApplyCleanupAsync(IReadOnlyList<string> texts) =>
+        EditWordingAsync(document => document.ApplyCleanup(texts));
+
+    public Task RevertCleanupAsync() => EditWordingAsync(document => document.RevertCleanup());
+
+    private async Task EditWordingAsync(Func<MeetingDocument, MeetingDocument> edit)
     {
         await _commands.WaitAsync();
         try
         {
-            if (IsActive || Document?.Status != MeetingStatus.Completed || Document.Turns.Any(turn => turn.IsProvisional))
+            if (IsActive || Document is not { Status: MeetingStatus.Completed } document)
                 throw new InvalidOperationException("End the meeting before cleaning its transcript.");
             SetTextCleanupState(MeetingTextCleanupState.None);
-            await ApplyCleanupCoreAsync(texts);
+            await SaveWordingAsync(edit(document));
         }
         finally { _commands.Release(); }
     }
 
-    private async Task ApplyCleanupCoreAsync(IReadOnlyList<string> texts)
+    private async Task SaveWordingAsync(MeetingDocument document)
     {
-        MeetingDocument updated;
-        lock (_gate)
-        {
-            var document = _state.Document ?? throw new InvalidOperationException("No meeting transcript is open.");
-            if (texts.Count != document.Turns.Count || texts.Any(text => string.IsNullOrWhiteSpace(text) || text.Contains('\0')))
-                throw new ArgumentException("Cleanup must retain every existing transcript turn.");
-            var turns = document.Turns.Select((turn, index) => turn with
-                { OriginalText = turn.OriginalText ?? turn.Text, Text = texts[index] }).ToArray();
-            updated = document with { Turns = turns, UpdatedAt = DateTimeOffset.UtcNow };
-        }
+        var updated = document with { UpdatedAt = DateTimeOffset.UtcNow };
         long revision;
         lock (_gate)
         {
@@ -667,7 +655,7 @@ public sealed class MeetingSession : IAsyncDisposable
             var provider = _textCleanup ?? throw new InvalidOperationException("Transcript cleanup is not configured. Open Settings.");
             var texts = await provider.CleanAsync(document, _cleanupSettings.Options, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
-            await ApplyCleanupCoreAsync(texts);
+            await SaveWordingAsync(document.ApplyCleanup(texts));
             SetTextCleanupState(MeetingTextCleanupState.Completed);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -763,26 +751,6 @@ public sealed class MeetingSession : IAsyncDisposable
         }
         LogMeeting(MeetingDiagnosticKind.Terminal, failure is null ? outcome : MeetingDiagnosticOutcome.Failed,
             error: error, stage: failure?.Stage ?? stage, errorHResult: failure?.ErrorHResult);
-    }
-
-    public async Task RenameSpeakerAsync(string id, string name)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        await _commands.WaitAsync();
-        try
-        {
-            lock (_gate)
-            {
-                var document = _state.Document ?? throw new InvalidOperationException("Start a meeting first.");
-                if (!document.Turns.Any(turn => turn.SpeakerId == id)) throw new ArgumentException("This speaker does not appear in the meeting.");
-                var names = document.SpeakerNames.ToDictionary(pair => pair.Key, pair => pair.Value);
-                names[id] = name.Trim();
-                _state = _state with { Version = _state.Version + 1, Document = document with { SpeakerNames = names, UpdatedAt = DateTimeOffset.UtcNow } };
-            }
-            Publish();
-            await SaveAsync();
-        }
-        finally { _commands.Release(); }
     }
 
     private long QueueSave()

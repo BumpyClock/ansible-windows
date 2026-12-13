@@ -747,7 +747,7 @@ public sealed partial class MeetingWindow : Window
             else
             {
                 token.ThrowIfCancellationRequested();
-                await _session.ApplyCleanupAsync(_document!.Turns.Select(turn => turn.OriginalText ?? turn.Text).ToArray());
+                await _session.RevertCleanupAsync();
                 _document = _session.Document;
             }
             CleanupStatusText.Text = "Original wording restored.";
