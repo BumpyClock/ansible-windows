@@ -205,9 +205,11 @@ public sealed class HomeDictationHistoryTests : IDisposable
         var path = TemporaryPath();
         try
         {
+            var today = new DateTime(2026, 10, 20);
+            var recorded = today.AddDays(-3).AddHours(12);
             var completion = Completion(1, "saved transcription") with
             {
-                CompletedAt = DateTimeOffset.Now.AddDays(-3),
+                CompletedAt = new DateTimeOffset(recorded),
                 Result = new RecognitionResult("saved transcription", "saved transcription")
             };
             await using (var history = new HomeDictationHistory(path))
@@ -226,10 +228,11 @@ public sealed class HomeDictationHistoryTests : IDisposable
             Assert.Equal(2, saved.Words);
             Assert.Equal(TextDeliveryStatus.Verified, saved.Delivery);
             Assert.Null(reloaded.StorageError);
-            var projection = HomeHistoryProjection.Create(reloaded.Snapshot(), "saved", false, _ => null, DateTime.Today);
+            var projection = HomeHistoryProjection.Create(reloaded.Snapshot(), "saved", false, _ => null, today);
             Assert.True(projection.HasMatches);
-            Assert.Equal(0, projection.TodayCount);
-            Assert.Single(Assert.Single(projection.Groups).Entries);
+            var group = Assert.Single(projection.Groups);
+            Assert.Equal(recorded.ToString("ddd d MMM"), group.Label);
+            Assert.Equal("Inserted", Assert.Single(group.Entries).Tag?.Label);
         }
         finally { DeleteTemporary(path); }
     }

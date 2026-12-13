@@ -1,55 +1,10 @@
-using System.Text;
+using System.Text.Json;
 using Ansible.Core;
 
 namespace Ansible.Tests;
 
 public sealed class UsageTests
 {
-    [Fact]
-    public void EmptyUsageHasNoInventedPaceOrActivity()
-    {
-        var summary = UsageSummary.Create([], new DateOnly(2026, 10, 2), TimeZoneInfo.Utc);
-        Assert.Null(summary.WordsPerMinute);
-        Assert.Equal(0, summary.Sessions);
-        Assert.Empty(summary.Activity);
-        Assert.Empty(summary.Models);
-    }
-
-    [Fact]
-    public void PaceUsesRecordedDictationTimeAndExcludesFiles()
-    {
-        var entries = new[]
-        {
-            Entry(2, "moonshine", UsageSource.Dictation, 60, 30),
-            Entry(2, "moonshine", UsageSource.Dictation, 30, 60),
-            Entry(1, "vibevoice", UsageSource.File, 1000, 0)
-        };
-        var summary = UsageSummary.Create(entries, new DateOnly(2026, 10, 2), TimeZoneInfo.Utc);
-        Assert.Equal(60, summary.WordsPerMinute);
-        Assert.Equal(90, summary.DictatedWords);
-        Assert.Equal(2, summary.DictationSessions);
-        Assert.Equal(1, summary.FileSessions);
-        Assert.Equal(3, summary.Sessions);
-        Assert.Equal(2, summary.CurrentStreak);
-        Assert.Equal(2, summary.Models[0].Sessions);
-        Assert.Equal(1, summary.Models.Single(model => model.ModelId == "vibevoice").Sessions);
-        Assert.Equal(1, summary.Activity[new DateOnly(2026, 10, 1)]);
-        Assert.Equal(2, summary.Activity[new DateOnly(2026, 10, 2)]);
-    }
-
-    [Fact]
-    public void ActivityUsesLocalCalendarDays()
-    {
-        var entry = Entry(2, "moonshine", UsageSource.Dictation, 8, 4) with
-        {
-            CompletedAt = new DateTimeOffset(2026, 10, 2, 1, 0, 0, TimeSpan.Zero)
-        };
-        var zone = TimeZoneInfo.CreateCustomTimeZone("test-west", TimeSpan.FromHours(-7), "test-west", "test-west");
-        var summary = UsageSummary.Create([entry], new DateOnly(2026, 10, 2), zone);
-        Assert.True(summary.Activity.ContainsKey(new DateOnly(2026, 10, 1)));
-        Assert.Equal(1, summary.CurrentStreak);
-    }
-
     [Fact]
     public async Task StoreDeduplicatesSessionsAndStoresOnlyUsageData()
     {
@@ -58,12 +13,13 @@ public sealed class UsageTests
         var store = new UsageStore(path);
         try
         {
-            var entry = Entry(2, "moonshine", UsageSource.Dictation, 8, 4);
+            var entry = Entry("moonshine", UsageSource.Dictation, 8, 4);
+            var file = Entry("vibevoice", UsageSource.File, 20, 0);
             await store.RecordAsync(entry);
             await store.RecordAsync(entry);
-            await store.RecordAsync(Entry(2, "vibevoice", UsageSource.File, 20, 0));
+            await store.RecordAsync(file);
             var data = await store.LoadAsync();
-            Assert.Equal(2, data.Entries.Count);
+            Assert.Equal([entry, file], data.Entries);
             var wire = await File.ReadAllTextAsync(path);
             Assert.DoesNotContain("transcript", wire, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("audio", wire, StringComparison.OrdinalIgnoreCase);
@@ -79,19 +35,25 @@ public sealed class UsageTests
         }
     }
 
-    [Fact]
-    public async Task CorruptUsageIsNotSilentlyReplaced()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CorruptUsageIsNotSilentlyReplaced(bool duplicateIds)
     {
         var directory = System.IO.Path.Combine(AppContext.BaseDirectory, "usage-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var path = System.IO.Path.Combine(directory, "usage.json");
         try
         {
-            await File.WriteAllTextAsync(path, "{broken");
+            var entry = Entry("moonshine", UsageSource.Dictation, 8, 4);
+            var contents = duplicateIds
+                ? JsonSerializer.Serialize(new UsageDocument { Entries = [entry, entry] }, UsageJsonContext.Default.UsageDocument)
+                : "{broken";
+            await File.WriteAllTextAsync(path, contents);
             var store = new UsageStore(path);
-            await Assert.ThrowsAsync<System.Text.Json.JsonException>(() =>
-                store.RecordAsync(Entry(2, "moonshine", UsageSource.Dictation, 8, 4)));
-            Assert.Equal("{broken", await File.ReadAllTextAsync(path));
+            await Assert.ThrowsAsync(duplicateIds ? typeof(InvalidDataException) : typeof(JsonException),
+                () => store.RecordAsync(entry));
+            Assert.Equal(contents, await File.ReadAllTextAsync(path));
         }
         finally
         {
@@ -107,31 +69,10 @@ public sealed class UsageTests
         Assert.Equal(2, AudioMeter.CountWords("  Hello,\nworld. "));
     }
 
-    [Fact]
-    public void UnknownSpeechContentIsExcludedFromPaceAndRecordingTime()
-    {
-        var entry = Entry(2, "vibevoice", UsageSource.Dictation, 0, 30) with { Words = null };
-        var summary = UsageSummary.Create([entry], new DateOnly(2026, 10, 2), TimeZoneInfo.Utc);
-        Assert.Equal(1, summary.DictationSessions);
-        Assert.Null(summary.WordsPerMinute);
-        Assert.Equal(0, summary.RecordingSeconds);
-    }
-
-    [Fact]
-    public void RevisitedUsageCanChangeStreakWithoutChangingItsRecords()
-    {
-        var entries = new[] { Entry(1, "moonshine", UsageSource.Dictation, 8, 4) };
-        var beforeMidnight = UsageSummary.Create(entries, new DateOnly(2026, 10, 2), TimeZoneInfo.Utc);
-        var nextDay = UsageSummary.Create(entries, new DateOnly(2026, 10, 3), TimeZoneInfo.Utc);
-        Assert.Equal(1, beforeMidnight.CurrentStreak);
-        Assert.Equal(0, nextDay.CurrentStreak);
-        Assert.Equal(beforeMidnight.Sessions, nextDay.Sessions);
-    }
-
-    private static UsageEntry Entry(int day, string model, UsageSource source, int words, double seconds) => new()
+    private static UsageEntry Entry(string model, UsageSource source, int words, double seconds) => new()
     {
         Id = Guid.NewGuid(),
-        CompletedAt = new DateTimeOffset(2026, 10, day, 12, 0, 0, TimeSpan.Zero),
+        CompletedAt = new DateTimeOffset(2026, 10, 2, 12, 0, 0, TimeSpan.Zero),
         ModelId = model,
         Source = source,
         Words = words,

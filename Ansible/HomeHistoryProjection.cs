@@ -45,7 +45,6 @@ internal sealed record HomeHistoryGroup(string Label, IReadOnlyList<HomeHistoryE
 
 internal sealed record HomeHistoryViewModel(
     IReadOnlyList<HomeHistoryGroup> Groups,
-    int TodayCount,
     bool HasHistory,
     bool HasMatches,
     bool OversizedCurrentResult,
@@ -82,7 +81,6 @@ internal static class HomeHistoryProjection
         var filtered = query.Length == 0
             ? all
             : all.Where(item => item.Text.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray();
-        var todayCount = all.Count(item => item.CompletedAt.LocalDateTime.Date == today.Date);
         var groups = filtered
             .GroupBy(item => DateOnly.FromDateTime(item.CompletedAt.LocalDateTime))
             .Select(group => new HomeHistoryGroup(
@@ -90,7 +88,7 @@ internal static class HomeHistoryProjection
                 group.Select(item => new HomeHistoryEntry(item,
                     item.ModelId.Length > 0 ? modelName(item.ModelId) : null)).ToList()))
             .ToList();
-        return new HomeHistoryViewModel(groups, todayCount, all.Count > 0, filtered.Count > 0, oversizedCurrentResult,
+        return new HomeHistoryViewModel(groups, all.Count > 0, filtered.Count > 0, oversizedCurrentResult,
             all.Select(item => item.OperationId).ToHashSet(), storageError);
     }
 }
