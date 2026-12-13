@@ -464,10 +464,12 @@ have a five-minute timeout that includes model preparation; native cleanup can
 continue after cancellation.
 
 The app preloads the selected microphone-capable model and reuses its native session.
-After ten idle minutes it unloads them. Microphone capture begins while the model
-loads, including a first Auto qualification, with a bounded backlog so early
-speech is kept. A full backlog stops capture with an error rather
-than dropping samples. Preloading failures appear as warnings.
+After ten idle minutes it unloads both. Changing the selected model, processor,
+or whether Kroko uses hotwords starts a new preload. Other settings leave the
+idle deadline unchanged. If a preload fails, dictation tries to load the model
+when you start. Microphone capture begins while the model loads, including
+during the first Auto qualification. A bounded backlog keeps early speech.
+If it fills, capture stops with an error.
 
 ## Recognition settings
 

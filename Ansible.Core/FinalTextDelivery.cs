@@ -51,7 +51,6 @@ internal sealed class FinalTextDelivery(
     public bool Sent { get; private set; }
     public string? Error { get; private set; }
     public TextDeliveryOutcome? Delivery { get; private set; }
-    public bool MayHaveInserted { get; private set; }
 
     public async Task<SessionOutcome> RunAsync(Task<SessionOutcome> operation, CancellationToken cancellationToken)
     {
@@ -88,14 +87,7 @@ internal sealed class FinalTextDelivery(
                 if (!typingDeferred())
                 {
                     TextDeliveryOutcome delivery;
-                    try
-                    {
-                        // A throwing adapter cannot establish that Windows queued no input.
-                        MayHaveInserted = true;
-                        delivery = await insert(payload, cancellationToken).ConfigureAwait(false);
-                        MayHaveInserted = delivery.Status is TextDeliveryStatus.Sent or TextDeliveryStatus.Verified or
-                            TextDeliveryStatus.Partial or TextDeliveryStatus.CleanupFailed;
-                    }
+                    try { delivery = await insert(payload, cancellationToken).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                     catch (Exception error) { Error = error.Message; errorHResult = error.HResult; return outcome; }
                     if (delivery.Status != TextDeliveryStatus.Deferred)

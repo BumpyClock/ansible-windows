@@ -28,6 +28,7 @@ public sealed class DictationSession
     private ITimer? _idleTimer;
     private long _idleGeneration;
     private SessionOperation? _operation;
+    private Task _operationWork = Task.CompletedTask;
     private SessionOperation? _recovery;
     private Task? _closeTask;
     private bool _closing;
@@ -97,7 +98,7 @@ public sealed class DictationSession
             });
         }
         Publish(snapshot);
-        DictationDiscarded?.Invoke(operationId);
+        Publish(DictationDiscarded, operationId);
     }
     public TimeSpan Elapsed
     {
@@ -290,12 +291,14 @@ public sealed class DictationSession
             RequireIdle();
             var updated = change(_state);
             updated.Settings.Validate();
-            var diagnosticsChanged = updated.Settings.LocalDiagnostics != _state.Settings.LocalDiagnostics;
+            var previous = _state;
             state = SetState(updated with { Notice = SaveSettings(updated.Settings, notice.Area) ?? notice });
-            if (diagnosticsChanged) Interlocked.Exchange(ref _usageDropped, 0);
-            _diagnostics?.SetEnabled(updated.Settings.LocalDiagnostics);
-            // A model or processor change prepares the new session; other settings leave it resident.
-            KeepEngineWarm();
+            if (previous.Settings.LocalDiagnostics != state.Settings.LocalDiagnostics)
+            {
+                Interlocked.Exchange(ref _usageDropped, 0);
+                _diagnostics?.SetEnabled(state.Settings.LocalDiagnostics);
+            }
+            if (PreloadKey(previous) != PreloadKey(state)) KeepEngineWarm();
         }
         Publish(state);
     }
@@ -396,7 +399,8 @@ public sealed class DictationSession
                 Notice = new(NoticeKind.Information, "Preparing operation",
                     "New work is admitted only when the current session has released its resources.")
             });
-            operation.Work = Task.Run(() => ExecuteAsync(operation));
+            var work = Task.Run(() => ExecuteAsync(operation));
+            _operationWork = _operationWork.IsCompleted ? work : Task.WhenAll(_operationWork, work);
         }
         Publish(state);
         return operation.Completion.Task;
@@ -535,35 +539,10 @@ public sealed class DictationSession
             if (_recovery is null) { KeepEngineWarm(); }
         }
         if (_recovery is null) { operation.Dispose(); }
-        try
-        {
-            // Publish the terminal snapshot before the typed completion event so UI observers see the final state first.
-            Publish(state);
-        }
-        finally
-        {
-            try
-            {
-                // Completion observers run after cleanup and terminal state publication. Keep their failures
-                // from changing the recognition outcome or preventing awaiting callers from resuming.
-                if (completion is not null && DictationCompleted is { } observers)
-                {
-                    foreach (Action<DictationCompletion> observer in observers.GetInvocationList())
-                    {
-                        try { observer(completion); }
-                        catch (Exception error)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"Ansible: dictation completion observer failed: {error.Message}");
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                operation.Completion.TrySetResult(outcome);
-                AudioLevelChanged?.Invoke(0);
-            }
-        }
+        Publish(state);
+        if (completion is not null) Publish(DictationCompleted, completion);
+        operation.Completion.TrySetResult(outcome);
+        Publish(AudioLevelChanged, 0d);
     }
 
     private async Task ConnectCoreAsync(ModelOperation operation)
@@ -853,16 +832,20 @@ public sealed class DictationSession
         lock (_gate) { EnsureCurrent(operation); }
     }
 
-    // Requires _gate. Prepares the selected dictation model in the background and restarts the idle countdown.
+    private static (int Model, NativeBackend Backend, bool Hotwords) PreloadKey(SessionSnapshot state) =>
+        (state.SelectedIndex, state.Settings.Backend, PreloadHotwords(state).Length != 0);
+
+    private static string PreloadHotwords(SessionSnapshot state) =>
+        state.SelectedModel is { Family: "kroko_asr", SupportsCustomDictionary: true } model &&
+        CustomVocabulary.ModelCompatibilityError(model, state.Settings.CustomDictionary) is null
+            ? state.Settings.CustomDictionary : "";
+
     private void KeepEngineWarm()
     {
         if (_closing || _state.MeetingActive || _engine is null || _operation is not null || _recovery is not null) { return; }
         if (_state.SelectedModel is { SupportsMicrophone: true } model)
         {
-            // Kroko hotwords change the decoder and its qualification key, so preload with dictation's vocabulary.
-            var dictionary = CustomVocabulary.ModelCompatibilityError(model, _state.Settings.CustomDictionary) is null
-                ? ModelSelectionPolicy.EffectiveDictionary(model, _state.Settings.CustomDictionary) : "";
-            var options = new RecognitionOptions(_state.Language, dictionary, _state.Settings.Backend);
+            var options = new RecognitionOptions(_state.Language, PreloadHotwords(_state), _state.Settings.Backend);
             if (_diagnostics?.CurrentGeneration is { } generation)
                 options = options with { Diagnostics = new(_diagnostics, generation, Guid.NewGuid(), options.Backend,
                     backgroundPreload: true) };
@@ -1010,17 +993,7 @@ public sealed class DictationSession
                 });
             }
 
-            if (StateChanged is { } observers)
-            {
-                foreach (Action<SessionSnapshot> observer in observers.GetInvocationList())
-                {
-                    try { observer(state); }
-                    catch (Exception error)
-                    {
-                        System.Diagnostics.Trace.TraceError("Ansible: usage observer failed. {0}", error);
-                    }
-                }
-            }
+            Publish(state);
         }
     }
 
@@ -1091,24 +1064,21 @@ public sealed class DictationSession
             operation = _operation;
             state = SetState(_state with { Phase = DictationPhase.Closing,
                 Notice = new(NoticeKind.Information, "Closing", "Joining owned work and releasing native resources.") });
-            close = _closeTask = Task.Run(CloseCoreAsync);
+            var work = _operationWork;
+            _operationWork = Task.CompletedTask;
+            close = _closeTask = Task.Run(() => CloseCoreAsync(operation as DictationOperation, work));
         }
         operation?.RequestCancellation();
         Publish(state);
         return close;
     }
 
-    private async Task CloseCoreAsync()
+    private async Task CloseCoreAsync(DictationOperation? dictation, Task operationWork)
     {
         try
         {
-            SessionOperation? operation;
-            lock (_gate) { operation = _operation; }
-            if (operation is not null)
-            {
-                if (operation is DictationOperation dictation) { _ = StopCaptureAsync(dictation); }
-                await operation.Work!;
-            }
+            if (dictation is not null) { _ = StopCaptureAsync(dictation); }
+            await operationWork;
             await _usageWork;
             SessionOperation? recovery;
             lock (_gate) { recovery = _recovery; }
@@ -1274,7 +1244,7 @@ public sealed class DictationSession
         {
             if (_closing || !ReferenceEquals(_operation, operation) || _state.Phase != DictationPhase.Recording) { return; }
         }
-        AudioLevelChanged?.Invoke(level);
+        Publish(AudioLevelChanged, level);
     }
 
     private void UpdateCurrent(SessionOperation operation, Func<SessionSnapshot, SessionSnapshot> update)
@@ -1322,7 +1292,19 @@ public sealed class DictationSession
         DeviceSelectionSummary = _engine?.DeviceSelectionSummary ?? "",
         DeviceComparison = _engine?.DeviceComparison
     };
-    private void Publish(SessionSnapshot state) => StateChanged?.Invoke(state);
+    private void Publish(SessionSnapshot state) => Publish(StateChanged, state);
+
+    private static void Publish<T>(Action<T>? observers, T value)
+    {
+        foreach (var observer in Delegate.EnumerateInvocationList(observers))
+        {
+            try { observer(value); }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.TraceError("Ansible: dictation observer failed ({0:X8}).", error.HResult);
+            }
+        }
+    }
 
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
     {
@@ -1348,7 +1330,6 @@ public sealed class DictationSession
         public CancellationToken Token => Cancellation.Token;
         public bool CancellationRequested => Volatile.Read(ref _cancellationRequested) != 0;
         public TaskCompletionSource<SessionOutcome> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task? Work { get; set; }
         public abstract Task ExecuteAsync(DictationSession session);
         public abstract Task ReleaseAsync(DictationSession session, List<Exception> errors);
         public abstract Task ReleaseRetainedAsync(DictationSession session);

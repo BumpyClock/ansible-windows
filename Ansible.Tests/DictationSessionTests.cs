@@ -442,7 +442,8 @@ public sealed partial class DictationSessionTests : IDisposable
     [Fact]
     public async Task ConnectingPreparesTheSelectedModelAndModelChangesPrepareAgain()
     {
-        var engine = new FakeEngine();
+        var other = Model with { Id = "other" };
+        var engine = new FakeEngine { Connecting = _ => Task.FromResult<IReadOnlyList<AudioModel>>([Model, other]) };
         var session = Create(engine);
         await session.InitializeAsync();
         await engine.PrepareCalled.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -451,9 +452,43 @@ public sealed partial class DictationSessionTests : IDisposable
 
         session.SetBackend(NativeBackend.Vulkan);
         await WaitUntilAsync(() => engine.PreparedOptions?.Backend == NativeBackend.Vulkan);
+        session.SelectModel(1);
+        await WaitUntilAsync(() => engine.PreparedModel == other);
+        await session.ReserveMeetingAsync();
+        await session.ReleaseMeetingAsync();
+        await WaitUntilAsync(() => engine.Prepares == 4);
 
         await session.CloseAsync();
-        Assert.Equal(0, engine.Unloads);
+        Assert.Equal(1, engine.Unloads);
+    }
+
+    [Fact]
+    public async Task UnrelatedSettingsPreserveTheIdleDeadlineAndLeaveAnUnloadedModelAlone()
+    {
+        var clock = new ManualTime();
+        var engine = new FakeEngine();
+        var session = new DictationSession(_ => engine, new FakeCaptureFactory(), new FakeInput(),
+            new FakeUsageStore(), "models", new FakeSettingsStore(), clock);
+        try
+        {
+            await session.InitializeAsync();
+            await engine.PrepareCalled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            clock.Advance(TimeSpan.FromMinutes(9));
+            session.SetPushToTalk(false);
+            session.SetLanguage("de");
+            session.SetCustomDictionary("Contoso");
+            session.SelectModel(0);
+            clock.Advance(TimeSpan.FromMinutes(1));
+            await engine.UnloadCalled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            session.SetUsageEnabled(false);
+            session.CompleteWelcome();
+            session.SetBackend(NativeBackend.Auto);
+            session.SetBackend(NativeBackend.Cpu);
+            await WaitUntilAsync(() => engine.PreparedOptions?.Backend == NativeBackend.Cpu);
+            Assert.Equal(2, engine.Prepares);
+        }
+        finally { await session.CloseAsync(); }
     }
 
     [Fact]
@@ -528,15 +563,18 @@ public sealed partial class DictationSessionTests : IDisposable
         var engine = new FakeEngine { Connecting = _ => Task.FromResult<IReadOnlyList<AudioModel>>([supported]) };
         var session = Create(engine);
         await session.InitializeAsync();
+        await engine.PrepareCalled.Task.WaitAsync(TimeSpan.FromSeconds(2));
         session.SetCustomDictionary("Contoso");
         await WaitUntilAsync(() => engine.PreparedOptions?.CustomDictionary == "Contoso");
-        var prepares = engine.Prepares;
+        session.SetCustomDictionary("Fabrikam");
 
         await session.BenchmarkDevicesAsync();
-        await WaitUntilAsync(() => engine.Prepares > prepares);
+        await WaitUntilAsync(() => engine.PreparedOptions?.CustomDictionary == "Fabrikam");
 
-        Assert.Equal("Contoso", engine.BenchmarkOptions!.CustomDictionary);
-        Assert.Equal("Contoso", engine.PreparedOptions!.CustomDictionary);
+        Assert.Equal("Fabrikam", engine.BenchmarkOptions!.CustomDictionary);
+        Assert.Equal(3, engine.Prepares);
+        session.SetCustomDictionary("");
+        await WaitUntilAsync(() => engine.PreparedOptions?.CustomDictionary == "");
         await session.CloseAsync();
     }
 

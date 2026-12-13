@@ -40,7 +40,6 @@ public sealed class RecordTakeSession
     private readonly List<(RecordInkBurst Burst, int? PreviewLength)> _bursts = [];
     private readonly List<(long Timestamp, int Length)> _previews = [];
     private readonly List<string> _warnings = [];
-    private TranscriptUpdate? _preview;
     private IRecordTakeCapture? _capture;
     private Task<RecordMediaResult>? _stopping;
     private long? _audioOrigin;
@@ -71,7 +70,6 @@ public sealed class RecordTakeSession
     {
         lock (_gate)
         {
-            _preview = update;
             _previews.Add((Stopwatch.GetTimestamp(), update.SpeechText?.Length ?? 0));
             if (_previews.Count > 8192) _previews.RemoveAt(0);
         }
