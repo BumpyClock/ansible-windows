@@ -230,12 +230,14 @@ topmost fixes that case. The foreground fixture now verifies both live pixels
 and WGC burst ink over an actual app, along with preserved focus. See the
 [foreground correction](record-chord-ink-reliability.md#foreground-occlusion-reproduced-and-corrected-in-10121).
 
-Run `tools/Publish-Ansible.ps1`, then:
+Build a qualification package for the target architecture. Use the MSIX path
+printed by the publish script. For ARM64, change both architecture arguments.
 
 ```powershell
+.\tools\record-spikes\encoder\Build-EncoderSpike.ps1 -Architecture x64
+.\tools\Publish-Ansible.ps1 -Architecture x64 -EnableRecordSpikes
 .\tools\record-spikes\encoder\Invoke-PackagedEncoderSpike.ps1 `
-  -Msix .\Ansible\bin\AppPackages\Ansible_1.0.1.21_x64_Test\Ansible_1.0.1.21_x64.msix `
-  -Take -RunId <fresh-alphanumeric-id>
+  -Msix <qualification-msix-path> -Take -RunId <fresh-alphanumeric-id>
 ```
 
 This registers a separate developer package identity. It does not replace the

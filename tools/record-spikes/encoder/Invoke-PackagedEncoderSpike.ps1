@@ -15,19 +15,14 @@ if (Get-AppxPackage -Name $packageName) {
 }
 if (Test-Path -LiteralPath $layout) { throw 'The spike layout already exists. Choose a fresh evidence directory before registering again.' }
 [IO.Compression.ZipFile]::ExtractToDirectory([IO.Path]::GetFullPath($Msix), $layout)
-$publishedHelper = Join-Path $layout $(if ($Take) { 'record_capture.dll' } else { 'record_encoder_spike.dll' })
-$builtHelper = Join-Path $root $(if ($Take) { '.runtime/record-capture/record_capture.dll' } else { '.runtime/record-spikes/encoder/record_encoder_spike.dll' })
-if ((Get-FileHash -LiteralPath $publishedHelper).Hash -ne (Get-FileHash -LiteralPath $builtHelper).Hash) {
-    throw 'Published helper differs from the latest build. Republish before registering the spike.'
-}
-$evidence = @(
-    "msix-sha256=$((Get-FileHash -LiteralPath $Msix).Hash)",
-    "executable-sha256=$((Get-FileHash -LiteralPath (Join-Path $layout 'Ansible.exe')).Hash)",
-    "helper-sha256=$((Get-FileHash -LiteralPath $publishedHelper).Hash)"
-)
-$evidence | Set-Content -LiteralPath (Join-Path $root ".runtime/record-spikes/package-hashes-$RunId.txt")
 $manifest = Join-Path $layout 'AppxManifest.xml'
 [xml]$xml = Get-Content -LiteralPath $manifest
+$evidence = @(
+    "msix-sha256=$((Get-FileHash -LiteralPath $Msix).Hash)"
+    "executable-sha256=$((Get-FileHash -LiteralPath (Join-Path $layout 'Ansible.exe')).Hash)"
+    & (Join-Path $PSScriptRoot 'Get-RecordSpikeHashes.ps1') -Layout $layout -Manifest $xml -Take:$Take
+)
+$evidence | Set-Content -LiteralPath (Join-Path $root ".runtime/record-spikes/package-hashes-$RunId.txt")
 $xml.Package.Identity.Name = $packageName
 $xml.Package.Properties.DisplayName = 'Ansible Record Spike'
 $xml.Save($manifest)

@@ -1,19 +1,25 @@
 # NativeAOT screen encoder spike
 
-This is an explicit engineering entry point. Normal app launch never captures
-the screen. It does not implement the record chord or ink.
+Ordinary Debug and Release builds omit the encoder helper and both engineering
+entry points. The production record chord still uses `record_capture.dll`.
 
-Build the small C ABI helper, then publish the actual WinUI NativeAOT MSIX.
+To qualify the encoder or a complete take, build the helper for the target
+architecture and opt in when publishing the WinUI NativeAOT MSIX.
 
 ```powershell
 .\tools\record-spikes\encoder\Build-EncoderSpike.ps1
 $env:MSBUILDDISABLENODEREUSE = '1'
 $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = '1'
-.\tools\Publish-Ansible.ps1 -OutputDirectory .\.runtime\record-spikes\packages
+.\tools\Publish-Ansible.ps1 -EnableRecordSpikes
 ```
 
-The helper DLL is included when present. The native host is an additional smoke
-test. It is not a substitute for the packaged NativeAOT run.
+Both commands default to x64. For ARM64, add `-Architecture arm64` to both.
+The helper builds under `.runtime\record-spikes\encoder` or
+`.runtime\record-spikes\encoder-arm64`. Qualification packages default to
+`.runtime\record-spikes\packages`. Direct MSBuild uses
+`-p:EnableRecordSpikes=true`. A missing helper fails the opted-in build.
+
+The native host provides an additional smoke test before the packaged run.
 
 ```powershell
 .\.runtime\record-spikes\encoder\record_encoder_host.exe `
@@ -32,24 +38,30 @@ four-second silent video with held encoder samples.
 Run the published package through a separate developer identity. Windows
 Developer Mode must already be enabled. The script does not enable it or change
 certificate trust. Registration leaves the existing Ansible identities alone.
-Each invocation creates a fresh suffixed RecordSpike identity and layout. A
-specific `-RunId` can be supplied; existing registrations or evidence for that
-ID are never replaced.
+Each invocation creates a fresh suffixed RecordSpike identity and layout.
+Supply a fresh `-RunId` or let the script choose one. Before registration it
+reads the MSIX manifest architecture and compares the packaged encoder's
+SHA-256 with the matching build. The take check also verifies `record_capture.dll`.
 
 ```powershell
-.\tools\record-spikes\encoder\Invoke-PackagedEncoderSpike.ps1 `
-  -Msix .\.runtime\record-spikes\packages\Ansible_1.0.1.14_x64_Test\Ansible_1.0.1.14_x64.msix
+$msix = '<path to the verified qualification MSIX>'
+.\tools\record-spikes\encoder\Invoke-PackagedEncoderSpike.ps1 -Msix $msix
 ```
 
-The invocation captures the monitor under the pointer for five seconds. It opens
-no microphone. `ApplicationData.Current.LocalFolder/record-spikes/<run>/` holds
+The default `--record-encoder-spike` invocation captures the monitor under the
+pointer for five seconds. It opens no microphone.
+`ApplicationData.Current.LocalFolder/record-spikes/<run>/` holds
 the silent MP4 and `result.txt`. The report records the package identity,
 NativeAOT dynamic-code status, real WGC update times/count, successful encoder
 submissions, held-image count, real stop clock, decoded H.264 count, duration,
 and audio stream count. Its `outcome=passed` requires decoded silent video that
 covers the real stop clock within one output frame. Screen contents stay local.
-Delete the generated files explicitly when
-they are no longer needed. The product retention policy is not implemented.
+Delete the generated files explicitly when they are no longer needed.
+The product retention policy is not implemented.
+
+Pass `-Take` to launch `--record-take-spike` instead. This runs the production
+capture adapter for four seconds, blocks mouse input during the take and saves
+local PNG and silent MP4 evidence. It uses no microphone or destination input.
 
 The helper uses `IGraphicsCaptureItemInterop.CreateForMonitor`, a free-threaded
 two-frame WGC pool, D3D11 staging readback, and an MF sink writer. It holds one
