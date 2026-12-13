@@ -17,44 +17,36 @@ foreach ($id in $requested) {
     }
 }
 
-function Get-VerifiedFile {
-    param([string]$Url, [string]$Path, [string]$Sha256, [long]$Bytes)
+function Get-VerifiedPartial {
+    param([object]$Model, [string]$Path)
 
-    if ((Test-Path -LiteralPath $Path -PathType Leaf) -and
-        (Get-Item -LiteralPath $Path).Length -eq $Bytes -and
-        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Sha256) {
-        return
+    if (Test-AudioModelFile -Path $Path -Model $Model) { return }
+    if ((Test-Path -LiteralPath $Path -PathType Leaf) -and (Get-Item -LiteralPath $Path).Length -ge $Model.bytes) {
+        Remove-Item -LiteralPath $Path
     }
-
-    $partial = "$Path.partial"
-    if ((Test-Path -LiteralPath $partial) -and (Get-Item -LiteralPath $partial).Length -ge $Bytes) {
-        if ((Get-Item -LiteralPath $partial).Length -eq $Bytes -and
-            (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -eq $Sha256) {
-            Move-Item -LiteralPath $partial -Destination $Path -Force
-            return
-        }
-        Remove-Item -LiteralPath $partial
-    }
-    Write-Host "Downloading $(Split-Path $Path -Leaf)..."
+    $url = "https://huggingface.co/$($Model.repo)/resolve/$($Model.revision)/$($Model.remote_file)?download=true"
+    Write-Host "Downloading $($Model.filename)..."
     & curl.exe --disable --location --fail --silent --show-error --retry 3 --retry-delay 2 --connect-timeout 30 `
         --speed-limit 1024 --speed-time 120 `
-        --continue-at - --output $partial $Url
+        --continue-at - --output $Path $url
     if ($LASTEXITCODE -ne 0) {
-        throw "Download failed for $Url. The partial file is retained for resuming."
+        throw "Download failed for $url. The partial file is retained for resuming."
     }
-    if ((Get-Item -LiteralPath $partial).Length -ne $Bytes -or
-        (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Sha256) {
-        throw "Size or checksum mismatch for $Url. The partial file was not installed."
+    if (-not (Test-AudioModelFile -Path $Path -Model $Model)) {
+        throw "Size or checksum mismatch for $url. The partial file was not installed."
     }
-    Move-Item -LiteralPath $partial -Destination $Path -Force
 }
 
 foreach ($id in $requested) {
     $model = $catalog | Where-Object id -eq $id
-    $url = "https://huggingface.co/$($model.repo)/resolve/$($model.revision)/$($model.remote_file)?download=true"
-    Get-VerifiedFile -Url $url -Path (Join-Path $modelsDirectory $model.filename) -Sha256 $model.sha256 -Bytes $model.bytes
-    if (-not (Test-AudioModelFile -Path (Join-Path $modelsDirectory $model.filename) -Model $model)) {
-        throw "The installed model failed its size or checksum check: $id"
+    $path = Join-Path $modelsDirectory $model.filename
+    if (-not (Test-AudioModelFile -Path $path -Model $model)) {
+        $partial = "$path.partial"
+        Get-VerifiedPartial -Model $model -Path $partial
+        [IO.File]::Move($partial, $path, $true)
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -ne $model.bytes) {
+            throw "The installed model is missing or has the wrong length: $id"
+        }
     }
     Write-Host "Verified $($model.display_name)."
 }

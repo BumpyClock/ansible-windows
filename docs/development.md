@@ -7,7 +7,7 @@ and known backend failures.
 
 ## Requirements
 
-- Windows x64, the .NET 10 SDK, and PowerShell 7 for native build and publish scripts.
+- Windows x64 or Windows 11 ARM64, a .NET SDK that targets .NET 10, and PowerShell 7.
 - Visual Studio with Desktop development with C++ and single-project MSIX tooling.
 - Git and `curl.exe` for source and model downloads.
 - For the default Vulkan build: a Vulkan SDK with `Bin\glslc.exe`. The build
@@ -16,7 +16,7 @@ and known backend failures.
 The x64 native runtime requires AVX2, FMA, F16C, BMI1/BMI2, and OS-enabled AVX
 state, including when GPU inference is selected. A compatible Vulkan driver is
 required for GPU recognition; a CPU-only build does not need the Vulkan SDK.
-ARM64 cross-builds require additional tools listed below. x86 is unsupported.
+ARM64 builds require additional tools listed below. x86 is unsupported.
 
 ## Prepare the runtime
 
@@ -63,13 +63,17 @@ folder. The app package includes the runtime and public sample; it excludes
 model weights. Select `.runtime\models` through **Speech models > More options >
 Model folder… > Choose folder** to use setup's weights in the packaged app.
 
-## ARM64 cross-build
+## ARM64 builds
 
-Build on Windows x64 with the Visual Studio C++ ARM64 build tools and an
-x64-hosted `clang-cl.exe`. Pinned GGML rejects MSVC's ARM compiler. The native
-script finds Visual Studio's x64 Clang tools or `clang-cl.exe` on PATH.
+Build on Windows 11 ARM64 or cross-compile on Windows x64. Install the Visual
+Studio C++ x64 and ARM64 build tools and C++ Clang tools. Pinned GGML rejects
+MSVC's ARM compiler. The script checks Visual Studio's Clang tools before
+searching PATH. Windows ARM64 can run native ARM64 Clang or x64 Clang.
+The pinned CMake and Ninja executables still use x64 emulation on ARM64.
 Use `-ClangCompiler <path>` to select an existing portable compiler.
-The cross-build was checked with LLVM 21.1.8 and MSVC libraries 14.51.36231.
+The x64 cross-build used LLVM 21.1.8 and MSVC libraries 14.51.36231.
+The Windows ARM64 CPU and Vulkan builds used Visual Studio 2026, ARM64 Clang 22.1.3,
+MSVC libraries 14.52.37025 and the ARM64 .NET 11 SDK targeting .NET 10.
 
 ```powershell
 .\tools\Build-AudioNative.ps1 -Architecture arm64 -Backend cpu
@@ -87,11 +91,19 @@ ARM64 uses baseline ARMv8-A/NEON, with OpenMP disabled. It does not use x64 AVX
 flags, ARM dot-product instructions, FP16 arithmetic, or host CPU tuning.
 All six configured model families remain compiled.
 
-For CPU plus Vulkan, use `-Backend vulkan` instead. The build uses the x64
-Vulkan SDK shader compiler and builds GGML's shader generator with a separate
-x64 toolchain. The tracked optional-loader patch needs SDK headers rather than
-an ARM64 Vulkan import library. The target device supplies the Vulkan loader and
-compatible GPU driver. No SDK installation is needed on that device to run the app.
+For CPU plus Vulkan, use the x64 Vulkan SDK even on Windows ARM64. The build
+uses x64 `glslc.exe` and builds GGML's shader generator with a separate x64
+toolchain. Set `VULKAN_SDK` or pass the SDK root to `-VulkanSdk`. The ARM64
+build was tested with SDK 1.4.363.0.
+
+```powershell
+.\tools\Build-AudioNative.ps1 -Architecture arm64 -Backend vulkan
+.\tools\Publish-Ansible.ps1 -Architecture arm64 -Backend vulkan
+```
+
+The optional-loader patch keeps the runtime independent of the SDK. The target
+device supplies the Vulkan loader and compatible GPU driver. See the
+[ARM64 probe results](native-validation.md#arm64-qualification).
 
 The runtime lives in `.runtime\native-arm64`; x64 stays in `.runtime\native`.
 The app selects matching native content and publishes a matching DeviceProbe.
@@ -417,15 +429,19 @@ dotnet test .\Ansible.Tests\Ansible.Tests.csproj --filter 'FullyQualifiedName~Na
 ```
 
 Wait for each command to finish before starting the next. These tests use the
-public sample and do not open a microphone. `NativeStreamingDeliveryTests`
-accepts `DICTATION_MODELS_DIRECTORY` for an existing model folder;
-`NativeEngineTests` reads `.runtime\models`. They do not require the
-diarization companion.
+public sample without opening a microphone or loading a diarization companion.
+Native tests use the test process architecture. An ARM64 process loads
+`.runtime\native-arm64\audiocpp.dll`. An x64 process, including an emulated
+one, loads `.runtime\native\audiocpp.dll`. Use `dotnet test --arch arm64` or
+`--arch x64` to select the process. All native suites accept absolute paths in
+`DICTATION_NATIVE_DIRECTORY`, `DICTATION_MODELS_DIRECTORY` and
+`DICTATION_SAMPLE_PATH`. The library must match the process.
 
 Paired meeting speaker checks need the native DLL, the public sample, and the
-selected ASR plus `nemotron-3-diarization-q8`. The suite requires exactly one
-passing native test per selected model. Missing weights, DLL, or sample fail
-the run; tests are not skipped. This does not qualify GPU, multi-speaker, or
+selected ASR plus `nemotron-3-diarization-q8`. The script requires exactly one
+executed pass per selected model. It rejects a skipped test when assets are
+missing. Pass `-Architecture arm64` or `-Architecture x64` to select the test
+process. This does not qualify GPU, multi-speaker, or
 performance behavior. The paced two-minute CPU check runs separately through
 `dotnet test --filter "FullyQualifiedName~NemotronPairedCpuKeepsPace"` with
 the same native assets:

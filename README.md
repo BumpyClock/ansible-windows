@@ -57,12 +57,16 @@ and saved transcripts. See [local data and diagnostics](docs/user-guide.md#local
 
 Run these commands in PowerShell from the repository root. You need:
 
-- Windows x64 with AVX2, FMA, F16C, BMI1/BMI2, and OS-enabled AVX state.
-- The .NET 10 SDK and PowerShell 7 for native build and publish scripts.
+- Windows x64 with AVX2, FMA, F16C, BMI1/BMI2, and OS-enabled AVX state,
+  or Windows 11 ARM64 with x64 tool emulation.
+- A .NET SDK that targets .NET 10 and PowerShell 7 for native build and publish scripts.
 - Visual Studio with Desktop development with C++ and single-project MSIX tools.
 - Git and `curl.exe` for source and model downloads.
 - The Vulkan SDK, including `glslc`, for the default CPU/Vulkan native build.
   A CPU-only build does not need it.
+
+The default build targets x64 with Vulkan. For ARM64, run the setup command
+and use the ARM64 build commands below.
 
 ```powershell
 .\tools\Setup-AudioBackend.ps1
@@ -96,15 +100,25 @@ For CPU only, replace the second command with:
 .\tools\Build-AudioNative.ps1 -Backend cpu
 ```
 
-Open `Ansible.slnx` in Visual Studio. Set `Ansible` as the startup project, select
-Debug/x64 and **Ansible (Packaged)**, then run it. Packaged development deployment
-requires Windows Developer Mode.
+For ARM64, install Visual Studio's C++ ARM64 and Clang tools. These commands
+build the native runtime and unsigned release package for CPU inference.
+For CPU and GPU inference, use `-Backend vulkan` in both commands with the
+[x64 Vulkan SDK](docs/development.md#arm64-builds) on the build machine.
+
+```powershell
+.\tools\Build-AudioNative.ps1 -Architecture arm64 -Backend cpu
+.\tools\Publish-Ansible.ps1 -Architecture arm64 -Backend cpu
+```
+
+Open `Ansible.slnx` in Visual Studio. Set `Ansible` as the startup project.
+Select Debug/ARM64 or Debug/x64 to match the runtime. Run **Ansible (Packaged)**
+with Windows Developer Mode enabled.
 
 In **Speech models > More options > Model folder… > Choose folder**, choose this repository's
 `.runtime\models` to use the weights downloaded above. A fresh app otherwise uses
 its own model folder; you can download models there from the app.
 
-To create and verify an unsigned release package:
+To create and verify an unsigned x64 release package:
 
 ```powershell
 .\tools\Publish-Ansible.ps1
@@ -119,9 +133,7 @@ and certificate trust.
 For an x64-only MSIX bundle, use `tools\Publish-Ansible.ps1 -Bundle`.
 A bundle does not require x86 or ARM64 packages. Use
 `tools\Publish-Ansible.ps1 -Architecture x64,arm64 -Bundle` to include both.
-ARM64 CPU/Vulkan cross-builds are available, but recognition and capture still
-need ARM64 hardware qualification.
-See the [development guide](docs/development.md#arm64-cross-build) for ARM64
+See the [development guide](docs/development.md#arm64-builds) for ARM64
 toolchains, commands, and precompiled runtime storage.
 
 ## Current limits
@@ -159,9 +171,10 @@ toolchains, commands, and precompiled runtime storage.
   installed authenticated CLI account. OpenAI API uses a Credential Locker key
   and OpenAI model IDs. There is no provider fallback. Originals are kept.
 
-- x64 CPU/Vulkan is the default build. ARM64 CPU/Vulkan binaries and NativeAOT packages
-  cross-compile, but have not been run on ARM64 hardware. x86 and NPU inference
-  are not supported.
+- x64 CPU/Vulkan is the default build. On Windows ARM64, Nemotron ASR Q8 passed
+  [CPU and Vulkan WAV and paced streaming checks](docs/native-validation.md#arm64-qualification)
+  on an NVIDIA RTX Spark N1X. ARM64 microphone capture and insertion still need
+  qualification. x86 and NPU inference are unsupported.
 - File transcription accepts WAV only, up to five minutes, 100 MiB on disk,
   and 64 MiB decoded audio.
   App recognition operations have a five-minute timeout.

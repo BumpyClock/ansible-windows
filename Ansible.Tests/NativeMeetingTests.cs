@@ -10,14 +10,10 @@ public sealed class NativeMeetingTests(ITestOutputHelper output)
     [Fact, Trait("Category", "NativeIntegration")]
     public async Task NemotronCpuAnchorsUnchangedPublicSamplePhrase()
     {
-        var root = FindWorkspace();
-        var directory = Environment.GetEnvironmentVariable("DICTATION_MODELS_DIRECTORY")
-            ?? Path.Combine(root, ".runtime", "models");
+        var paths = NativeTestPaths.Current();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        await using var aligner = new NativeAudioEngine(Path.Combine(root, ".runtime", "native", "audiocpp.dll"),
-            Path.Combine(root, "tools", "audio-models.json"), directory);
-        var audio = await new AudioInputReader().ReadRecordingAsync(
-            Path.Combine(root, ".runtime", "validation", "sample_16k.wav"), timeout.Token);
+        await using var aligner = new NativeAudioEngine(paths.Library, paths.Catalog, paths.Models);
+        var audio = await new AudioInputReader().ReadRecordingAsync(paths.Sample, timeout.Token);
         var model = (await aligner.ConnectAsync(timeout.Token)).First(candidate => candidate.Family == "nemotron_asr");
         await aligner.PrepareAlignmentAsync(model, timeout.Token);
         var tokens = await aligner.ReadAlignmentTokensAsync(model, audio, timeout.Token);
@@ -36,12 +32,9 @@ public sealed class NativeMeetingTests(ITestOutputHelper output)
     [Fact, Trait("Category", "NativeIntegration")]
     public async Task VibeVoiceMeetingProducesSpeechBeforeInputEndsAndFinalizes()
     {
-        var root = FindWorkspace();
-        var directory = Environment.GetEnvironmentVariable("DICTATION_MODELS_DIRECTORY")
-            ?? Path.Combine(root, ".runtime", "models");
+        var paths = NativeTestPaths.Current();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-        await using var engine = new NativeAudioEngine(Path.Combine(root, ".runtime", "native", "audiocpp.dll"),
-            Path.Combine(root, "tools", "audio-models.json"), directory, threads: 4);
+        await using var engine = new NativeAudioEngine(paths.Library, paths.Catalog, paths.Models, threads: 4);
         var models = await engine.ConnectAsync(timeout.Token);
         var model = Assert.Single(models, candidate => candidate.Id == "vibevoice-streaming-1.5b-q4");
         var audio = Channel.CreateBounded<MeetingAudioPacket>(4);
@@ -57,8 +50,7 @@ public sealed class NativeMeetingTests(ITestOutputHelper output)
         var recognition = engine.StreamMeetingAsync(model, audio.Reader, new(Backend: NativeBackend.Cpu), progress, timeout.Token);
         try
         {
-            var pcm = await new AudioInputReader().ReadReplayAsync(
-                Path.Combine(root, ".runtime", "validation", "sample_16k.wav"), timeout.Token);
+            var pcm = await new AudioInputReader().ReadReplayAsync(paths.Sample, timeout.Token);
             await audio.Writer.WriteAsync(new(new byte[pcm.Length], pcm), timeout.Token);
             if (await Task.WhenAny(firstSpeech.Task, recognition).WaitAsync(timeout.Token) == recognition)
             {
@@ -75,16 +67,7 @@ public sealed class NativeMeetingTests(ITestOutputHelper output)
         Assert.False(string.IsNullOrWhiteSpace(final.SpeechText));
         output.WriteLine($"Finalization: {timer.Elapsed.TotalSeconds:F2}s; speaker label present: {final.Text.Contains("Speaker", StringComparison.OrdinalIgnoreCase)}");
     }
-    private static string FindWorkspace()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "tools", "audio-models.json"))) return directory.FullName;
-            directory = directory.Parent;
-        }
-        throw new DirectoryNotFoundException("Run this test in the application workspace.");
-    }
+
     private sealed class InlineProgress(Action<TranscriptUpdate> report) : IProgress<TranscriptUpdate>
     {
         public void Report(TranscriptUpdate value) => report(value);

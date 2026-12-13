@@ -30,7 +30,7 @@ public sealed class NativeSpeakerModelTests(ITestOutputHelper output)
     {
         // The public sample looped nine times (about 2 min 7 s), written in 80 ms packets at wall-clock pace
         // through a 300-packet channel like MeetingSession's. A pair that falls behind fills that backlog.
-        var paths = SpeakerModelFactAttribute.Paths();
+        var paths = NativeTestPaths.Current();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(6));
         await using var engine = new NativeAudioEngine(paths.Library, paths.Catalog, paths.Models, threads: 4);
         var models = await engine.ConnectAsync(timeout.Token);
@@ -92,7 +92,8 @@ public sealed class NativeSpeakerModelTests(ITestOutputHelper output)
 
     private async Task QualifyAsync(string modelId, string dictionary)
     {
-        var paths = SpeakerModelFactAttribute.Paths();
+        var paths = NativeTestPaths.Current();
+        output.WriteLine($"Test process: {RuntimeInformation.ProcessArchitecture}. Native library: {paths.Library}");
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         await using var engine = new NativeAudioEngine(paths.Library, paths.Catalog, paths.Models, threads: 4);
         var models = await engine.ConnectAsync(timeout.Token);
@@ -193,16 +194,15 @@ public sealed class SpeakerModelFactAttribute : FactAttribute
 {
     public SpeakerModelFactAttribute(string modelId)
     {
-        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-        {
-            Skip = "Native speaker integration requires Windows x64.";
-            return;
-        }
-        var paths = Paths();
+        var paths = NativeTestPaths.ForDiscovery(out var skip);
+        Skip = paths is null ? skip : MissingAssets(paths, modelId);
+    }
+
+    internal static string? MissingAssets(NativeTestPaths paths, string modelId)
+    {
         var missing = new List<string>();
         if (!File.Exists(paths.Library)) missing.Add(paths.Library);
         if (!File.Exists(paths.Sample)) missing.Add(paths.Sample);
-        // Missing assets skip; malformed catalogs, corrupt weights and native failures must fail the test.
         var entries = NativeModelCatalog.LoadAsync(paths.Catalog).GetAwaiter().GetResult();
         foreach (var id in new[] { modelId, AudioModelDefaults.DiarizationModelId })
         {
@@ -210,21 +210,6 @@ public sealed class SpeakerModelFactAttribute : FactAttribute
             var path = Path.Combine(paths.Models, entry.Filename);
             if (!File.Exists(path)) missing.Add(path);
         }
-        if (missing.Count > 0) Skip = "Native integration assets absent: " + string.Join("; ", missing);
-    }
-
-    internal static (string Library, string Catalog, string Models, string Sample) Paths()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "tools", "audio-models.json")))
-            directory = directory.Parent;
-        var root = directory?.FullName
-            ?? throw new DirectoryNotFoundException("Run speaker model qualification in the application workspace.");
-        return (
-            Path.Combine(Environment.GetEnvironmentVariable("DICTATION_NATIVE_DIRECTORY")
-                ?? Path.Combine(root, ".runtime", "native"), "audiocpp.dll"),
-            Path.Combine(root, "tools", "audio-models.json"),
-            Environment.GetEnvironmentVariable("DICTATION_MODELS_DIRECTORY") ?? Path.Combine(root, ".runtime", "models"),
-            Environment.GetEnvironmentVariable("DICTATION_SAMPLE_PATH") ?? Path.Combine(root, ".runtime", "validation", "sample_16k.wav"));
+        return missing.Count == 0 ? null : "Native integration assets absent: " + string.Join("; ", missing);
     }
 }

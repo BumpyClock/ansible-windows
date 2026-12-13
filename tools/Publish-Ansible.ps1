@@ -48,8 +48,10 @@ function Build-VerifiedPackage {
     $vs = & $vswhere -latest -products * -requires $vcComponents -property installationPath
     if (-not $vs) { throw "Visual Studio with MSVC components '$($vcComponents -join "', '")' is required for $Architecture native builds and packaging." }
     $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvarsall.bat"
-    $vcTarget = if ($Architecture -eq "arm64") { "x64_arm64" } else { "x64" }
-    $msbuild = Join-Path $vs "MSBuild\Current\Bin\amd64\MSBuild.exe"
+    $hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+    $vcTarget = if ($hostArchitecture -eq $Architecture) { $Architecture } else { "${hostArchitecture}_$Architecture" }
+    $msbuildHost = if ($hostArchitecture -eq "arm64") { "arm64" } else { "amd64" }
+    $msbuild = Join-Path $vs "MSBuild\Current\Bin\$msbuildHost\MSBuild.exe"
 
     & (Join-Path $PSScriptRoot "Build-AudioNative.ps1") -StageRuntimeOnly -Backend $Backend -Architecture $Architecture
     if ($LASTEXITCODE -ne 0) { throw "Native runtime staging failed." }
