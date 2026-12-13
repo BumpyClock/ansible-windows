@@ -16,17 +16,19 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        if (Environment.GetCommandLineArgs().Contains("--record-take-spike"))
+#if ENABLE_RECORD_SPIKES
+        var arguments = Environment.GetCommandLineArgs();
+        if (arguments.Contains("--record-take-spike"))
         {
             RecordTakeValidation.Run(this, LocalDataDirectory);
             return;
         }
-        if (Environment.GetCommandLineArgs().Contains("--record-encoder-spike"))
+        if (arguments.Contains("--record-encoder-spike"))
         {
-            RecordEncoderSpike.Run(this, LocalDataDirectory,
-                Environment.GetCommandLineArgs().Contains("--borderless"));
+            RecordEncoderSpike.Run(this, LocalDataDirectory, arguments.Contains("--borderless"));
             return;
         }
+#endif
         LocalDiagnosticLog? diagnostics = null;
         long? launchGeneration = null;
         long? launchStarted = null;

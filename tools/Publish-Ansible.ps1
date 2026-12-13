@@ -5,7 +5,8 @@ param(
     [string]$Backend = "vulkan",
     [ValidateSet("x64", "arm64")]
     [string[]]$Architecture = @("x64"),
-    [switch]$Bundle
+    [switch]$Bundle,
+    [switch]$EnableRecordSpikes
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +16,8 @@ $requestedArchitectures = @($Architecture | ForEach-Object { $_.ToLowerInvariant
 if ($requestedArchitectures.Count -gt 1 -and -not $Bundle) { throw "Pass -Bundle when selecting multiple architectures." }
 $directory = if ($OutputDirectory) {
     [IO.Path]::GetFullPath($OutputDirectory)
+} elseif ($EnableRecordSpikes) {
+    Join-Path $root ".runtime\record-spikes\packages"
 } else {
     Join-Path $root "Ansible\bin\AppPackages"
 }
@@ -57,7 +60,7 @@ function Build-VerifiedPackage {
     if ($LASTEXITCODE -ne 0) { throw "Native runtime staging failed." }
     $env:PATH = "$vsInstaller;" + ($env:PATH -replace '"', '')
 
-    & $env:ComSpec /d /s /c "call `"$vcvars`" $vcTarget >nul && `"$msbuild`" `"$project`" -restore -t:Build -p:Configuration=Release -p:Platform=$platform -p:RuntimeIdentifier=win-$Architecture -p:PublishProfile=win-$Architecture -p:AppxBundle=Never -p:GenerateAppxPackageOnBuild=true -p:AppxPackageDir=`"$directory\\`" -nodeReuse:false -nologo -verbosity:minimal"
+    & $env:ComSpec /d /s /c "call `"$vcvars`" $vcTarget >nul && `"$msbuild`" `"$project`" -restore -t:Build -p:Configuration=Release -p:Platform=$platform -p:RuntimeIdentifier=win-$Architecture -p:PublishProfile=win-$Architecture -p:EnableRecordSpikes=$EnableRecordSpikes -p:AppxBundle=Never -p:GenerateAppxPackageOnBuild=true -p:AppxPackageDir=`"$directory\\`" -nodeReuse:false -nologo -verbosity:minimal"
     if ($LASTEXITCODE -ne 0) {
         throw "NativeAOT MSIX packaging failed with exit code $LASTEXITCODE."
     }
@@ -111,8 +114,11 @@ function Build-VerifiedPackage {
             throw "The generated package identity or executable does not match the project manifest."
         }
         $nativeImages = @("Ansible.exe", "DeviceProbe\Ansible.DeviceProbe.exe", "record_capture.dll")
-        if (Test-Path -LiteralPath (Join-Path $inspection "record_encoder_spike.dll")) {
+        if ($EnableRecordSpikes) {
+            & (Join-Path $PSScriptRoot "record-spikes\encoder\Get-RecordSpikeHashes.ps1") -Layout $inspection -Manifest $manifest -Take | Out-Null
             $nativeImages += "record_encoder_spike.dll"
+        } elseif (Get-ChildItem -LiteralPath $inspection -Filter "record_encoder_spike.dll" -File -Recurse) {
+            throw "The ordinary MSIX unexpectedly contains record_encoder_spike.dll."
         }
         foreach ($executable in $nativeImages) {
             $stream = [IO.File]::OpenRead((Join-Path $inspection $executable))

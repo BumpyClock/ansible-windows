@@ -111,9 +111,8 @@ Capture builds automatically into `.runtime\record-capture-arm64`.
 DeviceProbe output is `.runtime\device-probe\<architecture>\<configuration>`.
 Its nested build intermediates live under that directory's `build` folder,
 separate from app and test intermediates to avoid shared core assembly locks.
-The optional encoder validation helper can be cross-built separately with
-`tools\record-spikes\encoder\Build-EncoderSpike.ps1 -Architecture arm64`.
-It stays in `.runtime\record-spikes\encoder-arm64`, separate from x64.
+For the optional encoder and record-take checks, follow the
+[qualification build instructions](#record-chord-and-capture-validation).
 
 These commands verify compilation, native PE architecture, dependencies, and
 package resources. They do not prove recognition or capture on ARM64 hardware.
@@ -505,7 +504,21 @@ acceptance harness. The harness uses synthetic images. The
 counts from user-reported web checks. The provisional image cap is eight.
 Do not treat a clipboard readback or successful package build as target acceptance.
 
-After publishing, `Invoke-PackagedEncoderSpike.ps1 -Msix <package> -Take`
+Ordinary packages exclude both validation entry points and their encoder DLL,
+even when a previously built helper exists. To build a qualification package,
+use matching architectures for the helper and the app. Use `x64` in both
+commands for an x64 package.
+
+```powershell
+.\tools\record-spikes\encoder\Build-EncoderSpike.ps1 -Architecture arm64
+.\tools\Publish-Ansible.ps1 -Architecture arm64 -EnableRecordSpikes
+```
+
+Qualification packages default to `.runtime\record-spikes\packages`.
+Both validation entry points require the helper. The ordinary screen and ink
+feature uses `record_capture.dll` in every package.
+
+With a qualification MSIX, `Invoke-PackagedEncoderSpike.ps1 -Msix <package> -Take`
 registers a separate developer identity and runs the actual managed capture
 adapter for four seconds. It blocks mouse input during that interval and writes
 local PNG/MP4 evidence. It opens no microphone and sends no destination input.
