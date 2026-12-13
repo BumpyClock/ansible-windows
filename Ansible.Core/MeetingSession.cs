@@ -58,7 +58,6 @@ public sealed class MeetingSession : IAsyncDisposable
     private CancellationTokenSource? _preparation;
     private Channel<MeetingAudioPacket>? _audio;
     private PausableReader? _reader;
-    private MeetingTranscript _transcript = new();
     private TranscriptUpdate? _pendingUpdate;
     private Task _pump = Task.CompletedTask;
     private Task _recognition = Task.CompletedTask;
@@ -159,7 +158,6 @@ public sealed class MeetingSession : IAsyncDisposable
             _capturedSamples = 0;
             _recognitionUpdates = 0;
             _processedSamples = -1;
-            _transcript = new();
             _discarding = false;
             _recognition = Task.CompletedTask;
             _pump = Task.CompletedTask;
@@ -496,6 +494,8 @@ public sealed class MeetingSession : IAsyncDisposable
             lock (_gate)
             {
                 if (_discarding) return;
+                if (update.SpeakerTurns is null)
+                    throw new InvalidDataException("Meeting recognition must supply speaker turns, including an empty list for silence.");
                 if (_state.Phase == MeetingSessionPhase.Paused) { _pendingUpdate = update; return; }
                 _pendingUpdate = null;
             }
@@ -512,24 +512,14 @@ public sealed class MeetingSession : IAsyncDisposable
             throw new InvalidDataException("Recognition returned a timestamp outside the consumed audio.");
         Interlocked.Increment(ref _recognitionUpdates);
         Interlocked.Exchange(ref _processedSamples, update.ProcessedSamples ?? -1);
-        var previous = Document!.Turns;
         var evidence = _evidence!;
-        MeetingTurn[] turns;
-        if (update.SpeakerTurns is { } timed)
+        var turns = ValidateTimedTurns(update.SpeakerTurns!, processed, update.IsFinal);
+        evidence.RefinePlaybackChunkTurns(turns, Document!.Turns, processed);
+        Array.Sort(turns, static (left, right) =>
         {
-            turns = ValidateTimedTurns(timed, processed, update.IsFinal);
-            evidence.RefinePlaybackChunkTurns(turns, previous, processed);
-            Array.Sort(turns, static (left, right) =>
-            {
-                var comparison = left.StartSeconds.CompareTo(right.StartSeconds);
-                return comparison != 0 ? comparison : left.Source.CompareTo(right.Source);
-            });
-        }
-        else
-        {
-            turns = _transcript.Update(update.Text, processed / 16000.0, update.IsFinal).ToArray();
-            evidence.RefineChunkTurns(turns, previous, processed);
-        }
+            var comparison = left.StartSeconds.CompareTo(right.StartSeconds);
+            return comparison != 0 ? comparison : left.Source.CompareTo(right.Source);
+        });
         lock (_gate)
         {
             if (_discarding) return;
@@ -552,7 +542,7 @@ public sealed class MeetingSession : IAsyncDisposable
                 !double.IsFinite(turn.StartSeconds) || !double.IsFinite(turn.EndSeconds) ||
                 turn.StartSeconds < previousStart || turn.EndSeconds < turn.StartSeconds ||
                 turn.EndSeconds > processed / 16000.0 || !Enum.IsDefined(turn.TimingQuality) ||
-                !Enum.IsDefined(turn.Source) || final && turn.IsProvisional)
+                turn.Source is not (MeetingAudioSource.Microphone or MeetingAudioSource.Playback) || final && turn.IsProvisional)
                 throw new InvalidDataException("Meeting recognition returned invalid timed speaker turns.");
             previousStart = turn.StartSeconds;
             result[index] = turn;

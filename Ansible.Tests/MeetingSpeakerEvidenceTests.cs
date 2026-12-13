@@ -5,6 +5,34 @@ namespace Ansible.Tests;
 public sealed class MeetingSpeakerEvidenceTests
 {
     [Fact]
+    public async Task OnlyAStablePlaybackChunkStillInTheRingCopiesAudio()
+    {
+        var aligner = new FakeWordAligner();
+        await using var evidence = Create(aligner: aligner);
+        evidence.Append(new byte[45 * 32000]);
+        const long processed = 40 * 16000;
+        var chunk = Turn(15, 16);
+        MeetingTurn[][] skipped = [
+            [],
+            [chunk with { Source = MeetingAudioSource.Microphone }],
+            [chunk with { IsProvisional = true }],
+            [chunk with { TimingQuality = MeetingTimingQuality.Unknown }],
+            [chunk with { TimingQuality = MeetingTimingQuality.Aligned }],
+            [chunk with { StartSeconds = 14.99 }]
+        ];
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        foreach (var turns in skipped) evidence.RefinePlaybackChunkTurns(turns, [], processed);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        const int clipSamples = 25 * 16000;
+        Assert.True(allocated < clipSamples * sizeof(float), $"Skipped updates allocated {allocated} bytes.");
+        Assert.Equal(0, aligner.InitializeCalls);
+        evidence.RefinePlaybackChunkTurns([chunk], [chunk with { IsProvisional = true }], processed);
+        Assert.Equal(clipSamples, Assert.Single(aligner.SampleCounts));
+        Assert.Equal(0, Assert.Single(Assert.Single(aligner.Inputs)).StartSeconds);
+    }
+
+    [Fact]
     public async Task RefinementClipsTheRingAndOnlyReplacesNewAlignedTurnsInStreamCoordinates()
     {
         var aligner = new FakeWordAligner
@@ -19,7 +47,7 @@ public sealed class MeetingSpeakerEvidenceTests
         var provisional = Turn(20, 25) with { IsProvisional = true };
         MeetingTurn[] turns = [old, anchor, Turn(20, 25), provisional];
 
-        evidence.RefineChunkTurns(turns, [], 45 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 45 * 16000);
 
         Assert.Equal(30 * 16000, aligner.SampleCounts[^1]);
         Assert.Equal(2, aligner.Inputs[^1].Count);
@@ -33,7 +61,7 @@ public sealed class MeetingSpeakerEvidenceTests
         Assert.Equal(23, turns[2].EndSeconds);
         Assert.Equal(MeetingTimingQuality.Aligned, turns[2].TimingQuality);
         Assert.Equal(provisional, turns[3]);
-        evidence.RefineChunkTurns(turns, [], 45 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 45 * 16000);
         Assert.Equal(1, aligner.AlignCalls);
     }
 
@@ -47,7 +75,7 @@ public sealed class MeetingSpeakerEvidenceTests
         await using var evidence = new MeetingSpeakerEvidence(null, () => { creations++; return new FakeWordAligner(); },
             null, (_, _, _) => { }, default);
         evidence.Append(new byte[45 * 32000]);
-        evidence.RefineChunkTurns([Turn(20, 25)], [], processed);
+        evidence.RefinePlaybackChunkTurns([Turn(20, 25)], [], processed);
         Assert.Equal(0, creations);
         Assert.False(evidence.HasResources);
     }
@@ -69,8 +97,8 @@ public sealed class MeetingSpeakerEvidenceTests
         var turn = Turn(0, 3);
         MeetingTurn[] turns = [turn];
 
-        evidence.RefineChunkTurns(turns, [], 5 * 16000);
-        evidence.RefineChunkTurns(turns, [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000);
 
         Assert.Equal(turn, Assert.Single(turns));
         Assert.Equal(1, aligner.InitializeCalls);
@@ -94,8 +122,8 @@ public sealed class MeetingSpeakerEvidenceTests
         var aligner = new FakeWordAligner();
         await using var evidence = Create(aligner: aligner, reports: reports);
         evidence.Append(new byte[5 * 32000]);
-        evidence.RefineChunkTurns([Turn(0, 3)], [], 5 * 16000);
-        evidence.RefineChunkTurns([Turn(1, 4)], [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns([Turn(0, 3)], [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns([Turn(1, 4)], [], 5 * 16000);
         Assert.Equal(new(MeetingDiagnosticKind.RefinementAvailability, true), Assert.Single(reports));
         Assert.True(evidence.HasResources);
         Assert.Equal(2, aligner.AlignCalls);
@@ -127,7 +155,7 @@ public sealed class MeetingSpeakerEvidenceTests
         evidence.Append(new byte[5 * 32000]);
         var original = Turn(0, 3);
         MeetingTurn[] turns = [original];
-        evidence.RefineChunkTurns(turns, [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000);
         Assert.Equal(original, Assert.Single(turns));
         Assert.DoesNotContain(reports, report => !report.Available);
         Assert.Equal(cancelInitialization ? 0 : 1, reports.Count);
@@ -145,8 +173,8 @@ public sealed class MeetingSpeakerEvidenceTests
         evidence.Append(new byte[5 * 32000]);
         var turn = Turn(0, 3);
         MeetingTurn[] turns = [turn];
-        evidence.RefineChunkTurns(turns, [], 5 * 16000);
-        evidence.RefineChunkTurns(turns, [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000);
         Assert.Equal(1, creations);
         Assert.Equal(turn, Assert.Single(turns));
         Assert.Same(error, Assert.Single(reports).Error);
@@ -159,7 +187,7 @@ public sealed class MeetingSpeakerEvidenceTests
         var aligner = new FakeWordAligner { DisposeFailures = 1 };
         var evidence = Create(aligner: aligner);
         evidence.Append(new byte[5 * 32000]);
-        evidence.RefineChunkTurns([Turn(0, 3)], [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns([Turn(0, 3)], [], 5 * 16000);
         var previous = SynchronizationContext.Current;
         Task disposing;
         try
@@ -178,23 +206,23 @@ public sealed class MeetingSpeakerEvidenceTests
     }
 
     [Fact]
-    public async Task PlaybackRefinementPreservesExplicitAndInferredSourceTags()
+    public async Task PlaybackRefinementPreservesSourceTags()
     {
         var aligner = new FakeWordAligner
         {
             Align = candidates => candidates.Select(turn => turn with
-                { StartSeconds = 3, EndSeconds = 4, TimingQuality = MeetingTimingQuality.Aligned }).ToArray()
+                { StartSeconds = 3, EndSeconds = 4, TimingQuality = MeetingTimingQuality.Aligned, Source = MeetingAudioSource.Mixed }).ToArray()
         };
         await using var evidence = Create(aligner: aligner);
         evidence.Append(new byte[5 * 32000]);
         MeetingTurn[] previous = [
-            Turn(0, 1, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback }
+            Turn(0, 1, MeetingTimingQuality.Aligned)
         ];
         MeetingTurn[] turns = [
-            Turn(0, 1, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback },
+            Turn(0, 1, MeetingTimingQuality.Aligned),
             Turn(1, 2, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Microphone },
-            Turn(2, 3, MeetingTimingQuality.Aligned),
-            Turn(2, 5) with { Text = "New playback", Source = MeetingAudioSource.Playback }
+            Turn(2, 3, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Mixed },
+            Turn(2, 5) with { Text = "New playback" }
         ];
 
         evidence.RefinePlaybackChunkTurns(turns, previous, 5 * 16000);
@@ -214,11 +242,11 @@ public sealed class MeetingSpeakerEvidenceTests
     public async Task PlaybackReuseFindsUniqueSpeechAfterSortAndDoesNotReuseRepeatedSpeech()
     {
         await using var evidence = Create();
-        var matching = Turn(2, 3, MeetingTimingQuality.Aligned) with { Text = "Unique", Source = MeetingAudioSource.Playback };
-        var repeated = Turn(3, 4, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback };
+        var matching = Turn(2, 3, MeetingTimingQuality.Aligned) with { Text = "Unique" };
+        var repeated = Turn(3, 4, MeetingTimingQuality.Aligned);
         MeetingTurn[] previous = [Turn(0, 1) with { Source = MeetingAudioSource.Microphone }, matching, repeated, repeated];
-        var chunk = Turn(0, 5) with { Text = "Unique", Source = MeetingAudioSource.Playback, IsProvisional = true };
-        var ambiguous = Turn(0, 5) with { Source = MeetingAudioSource.Playback };
+        var chunk = Turn(0, 5) with { Text = "Unique", IsProvisional = true };
+        var ambiguous = Turn(0, 5);
         MeetingTurn[] turns = [chunk, ambiguous];
 
         evidence.RefinePlaybackChunkTurns(turns, previous, 5 * 16000);
@@ -231,8 +259,8 @@ public sealed class MeetingSpeakerEvidenceTests
     public async Task PlaybackReuseDoesNotCopyOneOldTimingOntoMultipleNewOccurrences()
     {
         await using var evidence = Create();
-        var old = Turn(2, 3, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback };
-        MeetingTurn[] turns = [Turn(0, 1) with { Source = MeetingAudioSource.Playback }, Turn(1, 2) with { Source = MeetingAudioSource.Playback }];
+        var old = Turn(2, 3, MeetingTimingQuality.Aligned);
+        MeetingTurn[] turns = [Turn(0, 1), Turn(1, 2)];
         var original = turns.ToArray();
 
         evidence.RefinePlaybackChunkTurns(turns, [old], 5 * 16000);
@@ -250,8 +278,8 @@ public sealed class MeetingSpeakerEvidenceTests
         };
         await using var evidence = Create(aligner: aligner);
         evidence.Append(new byte[5 * 32000]);
-        var anchor = Turn(1, 2, MeetingTimingQuality.Aligned) with { Text = "Other speech", Source = MeetingAudioSource.Playback };
-        var chunk = Turn(0, 5) with { Source = MeetingAudioSource.Playback };
+        var anchor = Turn(1, 2, MeetingTimingQuality.Aligned) with { Text = "Other speech" };
+        var chunk = Turn(0, 5);
         MeetingTurn[] turns = [anchor, chunk];
 
         evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000);
@@ -283,41 +311,37 @@ public sealed class MeetingSpeakerEvidenceTests
         var creations = 0;
         var reports = new List<EvidenceReport>();
         await using var evidence = Create(reports: reports, observer: () => { creations++; return observer; });
-        var first = new EvidenceSource { Clock = 16000 };
+        var first = new FakeMeetingCapture { ClockSamplePosition = 16000 };
         await evidence.AttachAsync(first, 2 * 16000);
         Assert.Equal(42, observer.ProcessId);
         Assert.Equal(3 * 16000, observer.Position!());
-        first.Clock = 2 * 16000;
+        first.ClockSamplePosition = 2 * 16000;
         Assert.Equal(4 * 16000, observer.Position!());
         await evidence.DetachAsync(() => Task.CompletedTask);
         Assert.Equal(1, observer.Stops);
 
-        var second = new EvidenceSource();
+        var second = new FakeMeetingCapture();
         await evidence.AttachAsync(second, 5 * 16000);
         Assert.Equal(5 * 16000, observer.Position!());
         Assert.Equal(1, creations);
         Assert.Equal(2, observer.Starts);
         Assert.Equal(2, reports.Count(report => report == new EvidenceReport(MeetingDiagnosticKind.NamingAvailability, true)));
-        second.Raise(new(0, 16000, 0, 0.2));
-        MeetingTurn[] turns = [Turn(5, 6, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback }];
-        Assert.Equal(MeetingAudioSource.Playback, turns[0].Source);
     }
 
     [Fact]
-    public async Task DetachMarksNamesUnavailableBeforeDrainAndKeepsTailActivityUntilDrainEnds()
+    public async Task DetachMarksNamesUnavailableBeforeDrainingTheCapture()
     {
         var observer = new FakeSpeakerObserver();
         await using var evidence = Create(observer: () => observer);
-        var source = new EvidenceSource();
+        var source = new FakeMeetingCapture();
         await evidence.AttachAsync(source, 0);
-        source.Raise(new(0, 9 * 16000, 0, 0.2));
         for (var second = 0; second <= 7; second++) observer.Report(second * 16000, "Alex");
         observer.Report(8 * 16000, "Blair");
-        source.Clock = 9 * 16000;
+        source.ClockSamplePosition = 9 * 16000;
         MeetingTurn[] turns = [
-            Turn(0, 1, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback },
-            Turn(2, 3, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback },
-            Turn(7, 9, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback }
+            Turn(0, 1, MeetingTimingQuality.Aligned),
+            Turn(2, 3, MeetingTimingQuality.Aligned),
+            Turn(7, 9, MeetingTimingQuality.Aligned)
         ];
         var document = new MeetingDocument { Turns = turns };
         Assert.Equal("Alex", evidence.NameSpeakers(document).GetSpeakerName("Speaker 0"));
@@ -325,15 +349,11 @@ public sealed class MeetingSpeakerEvidenceTests
         await evidence.DetachAsync(() =>
         {
             Assert.False(observer.Running);
-            source.Clock = 100 * 16000;
-            source.Raise(new(9 * 16000, 16000, 0, 0.2));
+            source.ClockSamplePosition = 100 * 16000;
             return Task.CompletedTask;
         });
 
         Assert.Empty(evidence.NameSpeakers(document).AutoSpeakerNames);
-        Assert.Equal(0, source.Subscribers);
-        MeetingTurn[] tail = [Turn(9, 10, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback }];
-        Assert.Equal(MeetingAudioSource.Playback, tail[0].Source);
     }
 
     [Fact]
@@ -341,17 +361,15 @@ public sealed class MeetingSpeakerEvidenceTests
     {
         var observer = new FakeSpeakerObserver();
         await using var evidence = Create(observer: () => observer);
-        var source = new EvidenceSource();
+        var source = new FakeMeetingCapture();
         await evidence.AttachAsync(source, 0);
         var error = new InvalidOperationException("Capture stop failed");
 
         Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(
             () => evidence.DetachAsync(() => Task.FromException(error))));
-        Assert.Equal(1, source.Subscribers);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => evidence.AttachAsync(new EvidenceSource(), 0));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => evidence.AttachAsync(new FakeMeetingCapture(), 0));
         await evidence.DetachAsync(() => Task.CompletedTask);
 
-        Assert.Equal(0, source.Subscribers);
         Assert.Equal(2, observer.Stops);
         Assert.Equal(1, observer.Starts);
     }
@@ -365,14 +383,12 @@ public sealed class MeetingSpeakerEvidenceTests
         var reports = new List<EvidenceReport>();
         await using var evidence = Create(reports: reports, observer: () => { creations++; return new FakeSpeakerObserver(); },
             processId: processId);
-        var source = new EvidenceSource();
+        var source = new FakeMeetingCapture();
         await evidence.AttachAsync(source, 0);
         Assert.Equal(new(MeetingDiagnosticKind.NamingAvailability, false), Assert.Single(reports, report => report.Kind == MeetingDiagnosticKind.NamingAvailability));
-        Assert.Equal(1, source.Subscribers);
         await evidence.DetachAsync(() => Task.CompletedTask);
         Assert.Equal(0, creations);
         Assert.False(evidence.HasResources);
-        Assert.Equal(0, source.Subscribers);
     }
 
     [Fact]
@@ -382,7 +398,7 @@ public sealed class MeetingSpeakerEvidenceTests
         var reports = new List<EvidenceReport>();
         var observer = new FakeSpeakerObserver { StartFailure = expected };
         await using var evidence = Create(reports: reports, observer: () => observer);
-        var source = new EvidenceSource();
+        var source = new FakeMeetingCapture();
         await evidence.AttachAsync(source, 0);
         var naming = Assert.Single(reports, report => report.Kind == MeetingDiagnosticKind.NamingAvailability);
         Assert.False(naming.Available);
@@ -394,18 +410,16 @@ public sealed class MeetingSpeakerEvidenceTests
         await Assert.ThrowsAsync<NotSupportedException>(() => evidence.AttachAsync(source, 0));
         Assert.Single(reports, report => report.Kind == MeetingDiagnosticKind.NamingAvailability);
         await evidence.DetachAsync(() => Task.CompletedTask);
-        Assert.Equal(0, source.Subscribers);
     }
 
     [Fact]
-    public async Task DisposalReleasesActivityAndObserver()
+    public async Task DisposalReleasesTheObserver()
     {
         var observer = new FakeSpeakerObserver();
         var evidence = Create(observer: () => observer);
-        var source = new EvidenceSource();
+        var source = new FakeMeetingCapture();
         await evidence.AttachAsync(source, 0);
         await evidence.DisposeAsync();
-        Assert.Equal(0, source.Subscribers);
         Assert.True(observer.Disposed);
         Assert.False(evidence.HasResources);
     }
@@ -421,12 +435,12 @@ public sealed class MeetingSpeakerEvidenceTests
         var turn = Turn(20, 25);
         MeetingTurn[] turns = [turn];
 
-        evidence.RefineChunkTurns(turns, [], 45 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 45 * 16000);
 
         Assert.Equal(turn, turns[0]);
         Assert.Equal(0, creations);
         Assert.False(evidence.HasResources);
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => evidence.AttachAsync(new EvidenceSource(), 0));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => evidence.AttachAsync(new FakeMeetingCapture(), 0));
     }
 
     [Fact]
@@ -452,7 +466,7 @@ public sealed class MeetingSpeakerEvidenceTests
         evidence.Append(new byte[5 * 32000]);
         var original = Turn(0, 3);
         MeetingTurn[] turns = [original];
-        var refining = Task.Run(() => evidence.RefineChunkTurns(turns, [], 5 * 16000));
+        var refining = Task.Run(() => evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000));
         Task disposing;
         try
         {
@@ -481,7 +495,7 @@ public sealed class MeetingSpeakerEvidenceTests
         var reports = new List<EvidenceReport>();
         await using var evidence = Create(aligner: aligner, reports: reports);
         evidence.Append(new byte[5 * 32000]);
-        evidence.RefineChunkTurns([Turn(0, 3)], [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns([Turn(0, 3)], [], 5 * 16000);
         Assert.Equal(1, aligner.InitializeCalls);
         Assert.Equal(1, aligner.AlignCalls);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -495,7 +509,7 @@ public sealed class MeetingSpeakerEvidenceTests
         var original = Turn(2, 4) with { Text = "New speech" };
         MeetingTurn[] turns = [original];
 
-        var refining = Task.Run(() => evidence.RefineChunkTurns(turns, [], 5 * 16000));
+        var refining = Task.Run(() => evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000));
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await evidence.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         await refining.WaitAsync(TimeSpan.FromSeconds(5));
@@ -507,22 +521,21 @@ public sealed class MeetingSpeakerEvidenceTests
     }
 
     [Fact]
-    public async Task ObserverStopFailureStillDrainsReleasesActivityAndRemovesAutomaticNames()
+    public async Task ObserverStopFailureStillDrainsAndRemovesAutomaticNames()
     {
         var error = new InvalidOperationException("worker faulted");
         var observer = new FakeSpeakerObserver { StopFailure = error };
         var reports = new List<EvidenceReport>();
         await using var evidence = Create(reports: reports, observer: () => observer);
-        var source = new EvidenceSource();
+        var source = new FakeMeetingCapture();
         await evidence.AttachAsync(source, 0);
-        source.Raise(new(0, 9 * 16000, 0, 0.2));
         for (var second = 0; second <= 7; second++) observer.Report(second * 16000, "Alex");
         observer.Report(8 * 16000, "Blair");
-        source.Clock = 9 * 16000;
+        source.ClockSamplePosition = 9 * 16000;
         MeetingTurn[] turns = [
-            Turn(0, 1, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback },
-            Turn(2, 3, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback },
-            Turn(7, 9, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback }
+            Turn(0, 1, MeetingTimingQuality.Aligned),
+            Turn(2, 3, MeetingTimingQuality.Aligned),
+            Turn(7, 9, MeetingTimingQuality.Aligned)
         ];
         var document = new MeetingDocument { Turns = turns };
         Assert.Equal("Alex", evidence.NameSpeakers(document).GetSpeakerName("Speaker 0"));
@@ -536,18 +549,15 @@ public sealed class MeetingSpeakerEvidenceTests
         });
 
         Assert.True(drained);
-        Assert.Equal(0, source.Subscribers);
         Assert.Empty(evidence.NameSpeakers(document).AutoSpeakerNames);
         var failure = Assert.Single(reports, report =>
             report.Kind == MeetingDiagnosticKind.NamingAvailability && !report.Available);
         Assert.Same(error, failure.Error);
         observer.StopFailure = null;
-        var next = new EvidenceSource();
+        var next = new FakeMeetingCapture();
         await evidence.AttachAsync(next, 9 * 16000);
         Assert.Equal(2, observer.Starts);
-        Assert.Equal(1, next.Subscribers);
         await evidence.DetachAsync(() => Task.CompletedTask);
-        Assert.Equal(0, next.Subscribers);
     }
 
     [Fact]
@@ -555,7 +565,7 @@ public sealed class MeetingSpeakerEvidenceTests
     {
         var observer = new FakeSpeakerObserver { DisposeFailure = new InvalidOperationException("Dispose failed") };
         var evidence = Create(observer: () => observer);
-        var source = new EvidenceSource();
+        var source = new FakeMeetingCapture();
         await evidence.AttachAsync(source, 0);
         await evidence.DetachAsync(() => Task.CompletedTask);
 
@@ -563,7 +573,6 @@ public sealed class MeetingSpeakerEvidenceTests
 
         Assert.False(evidence.HasResources);
         Assert.True(observer.Disposed);
-        Assert.Equal(0, source.Subscribers);
     }
 
     [Theory]
@@ -610,9 +619,9 @@ public sealed class MeetingSpeakerEvidenceTests
         MeetingTurn[] originals = [Turn(0, 2), Turn(2, 4) with { Text = "Second speech" }];
         var turns = originals.ToArray();
 
-        evidence.RefineChunkTurns(turns, [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000);
         Assert.Equal(originals, turns);
-        evidence.RefineChunkTurns(turns, [], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [], 5 * 16000);
 
         Assert.Equal(originals, turns);
         Assert.Equal(1, aligner.AlignCalls);
@@ -631,11 +640,11 @@ public sealed class MeetingSpeakerEvidenceTests
         };
         await using var evidence = Create(aligner: aligner);
         evidence.Append(new byte[5 * 32000]);
-        var previous = Turn(1, 2, MeetingTimingQuality.Aligned) with { Source = MeetingAudioSource.Playback };
+        var previous = Turn(1, 2, MeetingTimingQuality.Aligned);
         var changed = Turn(2, 5) with { Text = "Changed speech" };
         MeetingTurn[] turns = [Turn(0, 3) with { IsProvisional = true }, changed];
 
-        evidence.RefineChunkTurns(turns, [previous], 5 * 16000);
+        evidence.RefinePlaybackChunkTurns(turns, [previous], 5 * 16000);
 
         Assert.Equal(previous with { IsProvisional = true }, turns[0]);
         Assert.Equal(1, aligner.AlignCalls);
@@ -650,5 +659,5 @@ public sealed class MeetingSpeakerEvidenceTests
         new(observer, aligner is null ? null : () => aligner, processId, (kind, available, error) => reports?.Add(new(kind, available, error)), token);
 
     private static MeetingTurn Turn(double start, double end, MeetingTimingQuality quality = MeetingTimingQuality.Chunk) =>
-        new("Speaker 0", start, end, "Speech") { TimingQuality = quality };
+        new("Speaker 0", start, end, "Speech") { TimingQuality = quality, Source = MeetingAudioSource.Playback };
 }

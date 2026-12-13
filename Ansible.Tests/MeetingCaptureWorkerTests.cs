@@ -43,24 +43,42 @@ public sealed class MeetingCaptureWorkerTests
         Assert.Equal((true, false), Assert.Single(terminal));
     }
 
-    [Fact]
-    public async Task MicrophoneAndPlaybackRemainSeparateInCapturedPackets()
+    [Theory]
+    [InlineData(MicrophoneValue, OutputValue, 0, OutputValue)]
+    [InlineData(0, 0, 0, 0)]
+    [InlineData(short.MinValue, short.MaxValue, 0, short.MaxValue)]
+    [InlineData(16384, -16384, 0, -16384)]
+    [InlineData(2048, 10000, -10000, 0)]
+    [InlineData(2048, 20000, 20000, short.MaxValue)]
+    [InlineData(2048, -20000, -20000, short.MinValue)]
+    public async Task PacketsAndLevelsKeepTheMicrophoneAndSaturatedOutputSumSeparate(
+        short microphone, short speakers, short headset, short playback)
     {
-        var devices = new FakeDevices();
-        devices.AddOutput("speakers");
-        var capture = await StartAsync(devices);
+        var devices = new FakeDevices(microphone);
+        devices.AddOutput("speakers", speakers);
+        if (headset != 0) devices.AddOutput("headset", headset);
+        await using var capture = await StartAsync(devices);
         var probe = new CaptureProbe(capture);
 
         await AdvanceAsync(devices, capture, probe, TimeSpan.FromSeconds(1));
         await capture.StopAsync().WaitAsync(WaitLimit);
 
+        var microphoneRms = Math.Abs(microphone / 32768d);
+        var playbackRms = Math.Abs(playback / 32768d);
+        Assert.Equal(16000, probe.Emitted);
+        Assert.All(probe.Activity, frame =>
+        {
+            Assert.Equal(microphoneRms, frame.MicrophoneRms);
+            Assert.Equal(playbackRms, frame.PlaybackRms);
+        });
+        Assert.Equal(microphoneRms, capture.Health!.Microphone.WindowMixedRms);
+        Assert.Equal(playbackRms, capture.Health.Playback.WindowMixedRms);
         var packets = await ReadPacketsAsync(capture);
-        Assert.NotEmpty(packets);
+        Assert.Equal(16000, packets.Sum(packet => packet.Samples));
         Assert.All(packets, packet =>
         {
-            Assert.Equal(packet.Microphone.Length, packet.Playback.Length);
-            Assert.All(ReadPcm16(packet.Microphone), sample => Assert.Equal(MicrophoneValue, sample));
-            Assert.All(ReadPcm16(packet.Playback), sample => Assert.Equal(OutputValue, sample));
+            Assert.All(ReadPcm16(packet.Microphone), sample => Assert.Equal(microphone, sample));
+            Assert.All(ReadPcm16(packet.Playback), sample => Assert.Equal(playback, sample));
         });
     }
 
@@ -673,6 +691,7 @@ public sealed class MeetingCaptureWorkerTests
             Interlocked.Add(ref _emitted, activity.Samples);
         };
         public long Emitted => Interlocked.Read(ref _emitted);
+        public IEnumerable<MeetingAudioActivity> Activity => _activity;
         public void AssertContiguous()
         {
             var next = 0L;
@@ -727,7 +746,7 @@ public sealed class MeetingCaptureWorkerTests
         private readonly ConcurrentQueue<(string Event, int Thread)> _events = new();
         private int _catalogAttempts;
 
-        public FakeDevices() => Microphone = new(this, "microphone", MicrophoneValue);
+        public FakeDevices(short microphone = MicrophoneValue) => Microphone = new(this, "microphone", microphone);
 
         public ManualClock Clock { get; } = new();
         public FakeSource Microphone { get; }
@@ -739,7 +758,7 @@ public sealed class MeetingCaptureWorkerTests
         public TaskCompletionSource OpenLoopbackEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public IReadOnlyList<(string Event, int Thread)> Events => [.. _events];
 
-        public FakeSource AddOutput(string id) => _outputs.GetOrAdd(id, name => new(this, name, OutputValue));
+        public FakeSource AddOutput(string id, short value = OutputValue) => _outputs.GetOrAdd(id, name => new(this, name, value));
         public void RemoveOutput(string id) => _outputs.TryRemove(id, out _);
         public bool SourcesObserved(long now) => _outputs.Values.Append(Microphone).All(source => source.HasObserved(now));
         public void Record(string name) => _events.Enqueue((name, Environment.CurrentManagedThreadId));

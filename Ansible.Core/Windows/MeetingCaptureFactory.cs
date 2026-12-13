@@ -87,7 +87,6 @@ internal sealed class MeetingCapture : IMeetingCapture
         }
     }
     public bool IsReleased => Volatile.Read(ref _released) != 0;
-    public event Action<double>? LevelChanged;
     public event Action<MeetingAudioActivity>? Activity;
     public event Action<MeetingCaptureHealth>? HealthChanged;
     public MeetingCaptureHealth? Health => Volatile.Read(ref _health);
@@ -411,13 +410,13 @@ internal sealed class MeetingCapture : IMeetingCapture
             playbackSamples = Math.Max(playbackSamples, captured);
         }
         var microphonePcm = microphone.Read(samples, out var micSamples);
-        var mixed = MeetingPcmMixer.Mix(microphonePcm, playback, out var micRms, out var playbackRms);
+        var micRms = AudioMeter.Pcm16Level(microphonePcm);
+        var playbackRms = AudioMeter.Pcm16Level(playback);
         _metrics.ObserveMix(samples, micSamples, playbackSamples, micRms, playbackRms);
         Activity?.Invoke(new(start, samples, micRms, playbackRms));
         if (!_audio.Writer.TryWrite(new(microphonePcm, playback)))
             throw new IOException("Meeting transcription is falling behind: the 30-second capture queue is full.");
         Interlocked.Add(ref _samples, samples);
-        LevelChanged?.Invoke(AudioMeter.Pcm16Level(mixed));
     }
     private void Fill(IMeetingAudioSource source, MeetingPacketTimeline target, MeetingPacketClock sourceClock,
         long origin, long clockPosition, bool microphone)
@@ -493,27 +492,5 @@ internal static class MeetingPcmMixer
             total[index] = (byte)sum;
             total[index + 1] = (byte)(sum >> 8);
         }
-    }
-
-    internal static byte[] Mix(ReadOnlySpan<byte> microphone, ReadOnlySpan<byte> playback,
-        out double microphoneRms, out double playbackRms)
-    {
-        if (microphone.Length != playback.Length || microphone.Length % 2 != 0)
-            throw new ArgumentException("Meeting mix inputs must have matching PCM16 frame lengths.");
-        var result = new byte[microphone.Length];
-        double micPower = 0, playbackPower = 0;
-        for (var index = 0; index < result.Length; index += 2)
-        {
-            var mic = (short)(microphone[index] | microphone[index + 1] << 8);
-            var remote = (short)(playback[index] | playback[index + 1] << 8);
-            micPower += (double)mic * mic;
-            playbackPower += (double)remote * remote;
-            var mixed = (short)Math.Clamp(mic + remote, short.MinValue, short.MaxValue);
-            result[index] = (byte)mixed;
-            result[index + 1] = (byte)(mixed >> 8);
-        }
-        microphoneRms = result.Length == 0 ? 0 : Math.Sqrt(micPower / (result.Length / 2)) / 32768;
-        playbackRms = result.Length == 0 ? 0 : Math.Sqrt(playbackPower / (result.Length / 2)) / 32768;
-        return result;
     }
 }
