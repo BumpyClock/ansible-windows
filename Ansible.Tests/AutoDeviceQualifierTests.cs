@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Channels;
 using Ansible.Core;
 
@@ -306,20 +308,58 @@ public sealed class AutoDeviceQualifierTests
     }
 
     [Fact]
-    public void MeetingPaceIsCheckedForQualificationMemoryAndDiskSelections()
+    public void SingleStreamMeetingMeasurementsExpireWhileDictationMeasurementsRemainUsable()
     {
         using var fixture = new Fixture();
-        fixture.Result = backend => new(backend, backend == NativeBackend.Cpu ? 600 : 550, null);
+        var runtime = new DeviceBenchmarkIdentity(() => fixture.Hardware)
+            .Read(fixture.Input.Request.Library, fixture.Input.Request.Sample, CancellationToken.None);
+        DeviceBenchmarkSelection OriginalSelection(int history)
+        {
+            var identity = $"benchmark-v5|model fingerprint|model|streaming|{history}|0|4|512|False|{runtime}";
+            var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+            return DeviceBenchmark.Select(key, new(NativeBackend.Cpu, 50, null), new(NativeBackend.Vulkan, 55, null));
+        }
+        var dictation = OriginalSelection(0);
+        DeviceBenchmark.WriteCache(fixture.Cache, [dictation, OriginalSelection(4096)]);
+        var qualifier = fixture.Create();
+        var streaming = fixture.Input with { Request = fixture.Input.Request with { Mode = "streaming" } };
+
+        Assert.Equal(dictation, fixture.Qualify(qualifier, streaming).Selection);
+        Assert.Equal(NativeDiagnosticSource.DiskCache, qualifier.Current.Source);
+        fixture.Events.Clear();
+        var meeting = fixture.Qualify(qualifier, fixture.MeetingInput);
+
+        Assert.Equal(["identity", "prepare", "Cpu", "Vulkan"], fixture.Events);
+        Assert.Equal(NativeBackend.Vulkan, meeting.Backend);
+        Assert.Equal(meeting, fixture.Qualify(fixture.Create(), fixture.MeetingInput));
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(500.01)]
+    public void MeetingPaceIsCheckedForQualificationMemoryAndDiskSelections(double gpuMilliseconds)
+    {
+        using var fixture = new Fixture();
+        fixture.Result = backend => new(backend, backend == NativeBackend.Cpu ? 600 : gpuMilliseconds, null);
         var input = fixture.MeetingInput;
         var qualifier = fixture.Create();
 
         foreach (var source in new[] { NativeDiagnosticSource.Qualification, NativeDiagnosticSource.MemoryCache, NativeDiagnosticSource.DiskCache })
         {
             if (source == NativeDiagnosticSource.DiskCache) qualifier = fixture.Create();
-            var error = Assert.Throws<MeetingRealTimeException>(() => fixture.Qualify(qualifier, input));
-            Assert.Equal(0.55, error.RealTimeFactor, 2);
+            if (gpuMilliseconds == 500)
+            {
+                var qualified = fixture.Qualify(qualifier, input);
+                Assert.Equal(NativeBackend.Vulkan, qualified.Backend);
+                Assert.Equal(500, qualified.Selection.PaceLimitMilliseconds);
+            }
+            else
+            {
+                var error = Assert.Throws<MeetingRealTimeException>(() => fixture.Qualify(qualifier, input));
+                Assert.Equal(0.50001, error.RealTimeFactor, 5);
+                Assert.Null(qualifier.Current.Comparison);
+            }
             Assert.Equal(source, qualifier.Current.Source);
-            Assert.Null(qualifier.Current.Comparison);
         }
     }
 
@@ -366,17 +406,25 @@ public sealed class AutoDeviceQualifierTests
     [InlineData("transcribe the recording", false)]
     [InlineData("start native dictation", false)]
     [InlineData("process a dictation audio chunk", true)]
+    [InlineData("create the microphone meeting recognition session", false)]
+    [InlineData("start playback meeting recognition", false)]
+    [InlineData("start microphone meeting recognition", false)]
+    [InlineData("finish playback meeting recognition", true)]
+    [InlineData("finish microphone meeting recognition", true)]
     public void RecoveryWaitsForCleanupAndNeverReplaysConsumedAudio(string operation, bool consumed)
     {
         using var fixture = new Fixture();
         var qualifier = fixture.Create();
-        var ticket = fixture.Qualify(qualifier);
+        var input = operation.Contains("meeting", StringComparison.Ordinal) ? fixture.MeetingInput : fixture.Input;
+        var ticket = fixture.Qualify(qualifier, input);
+        var failure = new NativeExecutionException("device lost", operation);
+        Assert.False(DeviceBenchmarkWorker.ClassifyFailure(NativeBackend.Vulkan, failure).Fatal);
         var events = new List<string>();
         int Run() => NativeAutoRecovery.Run(true, new(Backend: ticket.Backend), CancellationToken.None,
             options => NativeOperation.Run(() =>
             {
                 events.Add($"execute {options.Backend}");
-                if (options.Backend == NativeBackend.Vulkan) throw new NativeExecutionException("device lost", operation);
+                if (options.Backend == NativeBackend.Vulkan) throw failure;
                 return 42;
             }, _ => events.Add($"cleanup {options.Backend}")),
             failure =>
@@ -395,7 +443,7 @@ public sealed class AutoDeviceQualifierTests
             Assert.Equal(42, Run());
             Assert.Equal(["execute Vulkan", "cleanup Vulkan", "reject", "execute Cpu", "cleanup Cpu"], events);
         }
-        Assert.Equal(NativeBackend.Cpu, fixture.Qualify(qualifier).Backend);
+        Assert.Equal(NativeBackend.Cpu, fixture.Qualify(qualifier, input).Backend);
     }
 
     [Theory]

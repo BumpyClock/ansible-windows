@@ -5,6 +5,8 @@ namespace Ansible.Core;
 
 public sealed partial class NativeAudioEngine
 {
+    internal const int MeetingHistorySteps = 4096;
+
     public async Task StreamMeetingAsync(AudioModel model, ChannelReader<MeetingAudioPacket> audio, RecognitionOptions options,
         IProgress<TranscriptUpdate> progress, CancellationToken cancellationToken, Action? onReady = null)
     {
@@ -18,25 +20,46 @@ public sealed partial class NativeAudioEngine
         IProgress<TranscriptUpdate> progress, CancellationToken token, Action? onReady)
     {
         _streamConsumed = false;
-        return RunWithDevice(model, "streaming", 4096, NativeMemory.MaximumStreamFrames * sizeof(float), requested, token,
-            options => NativeOperation.Run(() => RunDualMeetingCore(model, audio, options, progress, token, onReady), CleanupStream),
+        return RunWithDevice(model, "streaming", MeetingHistorySteps, NativeMemory.MaximumStreamFrames * sizeof(float), requested, token,
+            options => NativeOperation.Run(() => WithMeetingStreams(model, options, token, Process), CleanupStream),
             () => _streamConsumed);
+
+        TranscriptUpdate Process(MeetingStreams streams)
+        {
+            onReady?.Invoke();
+            return ProcessMeeting(streams, audio, progress, token);
+        }
     }
 
-    private TranscriptUpdate RunDualMeetingCore(AudioModel model, ChannelReader<MeetingAudioPacket> audio, RecognitionOptions options,
-        IProgress<TranscriptUpdate> progress, CancellationToken token, Action? onReady)
+    private readonly record struct MeetingStreams(nint Playback, nint Microphone, NativeDiarizationSession? Diarization,
+        string Family, int PacketFrames);
+
+    private T WithMeetingStreams<T>(AudioModel model, RecognitionOptions options, CancellationToken token,
+        Func<MeetingStreams, T> process)
     {
         if (ModelSelectionPolicy.RequiresCompanion(model)) EnsurePairedSession(model, options, token);
-        else EnsureSession(model, "streaming", NativeMemory.MaximumStreamFrames * sizeof(float), options, token, 4096);
+        else EnsureSession(model, "streaming", NativeMemory.MaximumStreamFrames * sizeof(float), options, token, MeetingHistorySteps);
         var playbackSession = _session!.DangerousGetHandle();
-        var diarization = _diarization;
-        using var microphoneOwner = CreateAdditionalStreamingSession(model, options, token, 4096);
+        using var microphoneOwner = CreateAdditionalStreamingSession(model, options, token);
         var microphoneSession = microphoneOwner.DangerousGetHandle();
         using var playbackRequest = CreateRequest(options, token);
         using var microphoneRequest = CreateRequest(options, token);
         SetStreamingAudioContract(playbackRequest);
         SetStreamingAudioContract(microphoneRequest);
         var preferred = StreamingPacketFrames(playbackSession, token);
+        _diarization?.Start(token);
+        _streamStartAttempted = true;
+        NativeOperation.Step(token, () => NativeAudioApi.Check(
+            NativeAudioApi.StreamStart(playbackSession, playbackRequest.DangerousGetHandle()), "start playback meeting recognition"));
+        NativeOperation.Step(token, () => NativeAudioApi.Check(
+            NativeAudioApi.StreamStart(microphoneSession, microphoneRequest.DangerousGetHandle()), "start microphone meeting recognition"));
+        return process(new(playbackSession, microphoneSession, _diarization, model.Family!, preferred));
+    }
+
+    private TranscriptUpdate ProcessMeeting(MeetingStreams streams, ChannelReader<MeetingAudioPacket> audio,
+        IProgress<TranscriptUpdate> progress, CancellationToken token)
+    {
+        var (playbackSession, microphoneSession, diarization, family, preferred) = streams;
         var playbackBuffer = new byte[preferred * 2];
         var microphoneBuffer = new byte[preferred * 2];
         var used = 0;
@@ -46,33 +69,9 @@ public sealed partial class NativeAudioEngine
         var playbackFallback = new MeetingTranscript();
         var microphoneFallback = new CumulativeMeetingChunks();
         TranscriptUpdate? latestPlayback = null, latestMicrophone = null;
-        var pushing = false;
-        void Publish()
-        {
-            var playback = latestPlayback is null ? [] : TagPlayback(latestPlayback).SpeakerTurns ?? [];
-            var microphone = latestMicrophone is null ? [] : TagMicrophone(latestMicrophone).SpeakerTurns ?? [];
-            var turns = playback.Concat(microphone).Where(turn => turn.EndSeconds * 16000 <= offset)
-                .OrderBy(turn => turn.StartSeconds).ThenBy(turn => turn.Source).ToArray();
-            var speech = MergeSpeech(turns);
-            progress.Report(new(speech, false, speech) { ProcessedSamples = offset, SpeakerTurns = turns });
-        }
         var playbackProgress = new InlineProgress(update =>
-        {
-            latestPlayback = diarization is null ? ToPlaybackUpdate(update, playbackFallback) : update;
-            if (!pushing) Publish();
-        });
-        var microphoneProgress = new InlineProgress(update =>
-        {
-            latestMicrophone = ToMicrophoneUpdate(update, microphoneFallback);
-            if (!pushing) Publish();
-        });
-        diarization?.Start(token);
-        _streamStartAttempted = true;
-        NativeOperation.Step(token, () => NativeAudioApi.Check(
-            NativeAudioApi.StreamStart(playbackSession, playbackRequest.DangerousGetHandle()), "start playback meeting recognition"));
-        NativeOperation.Step(token, () => NativeAudioApi.Check(
-            NativeAudioApi.StreamStart(microphoneSession, microphoneRequest.DangerousGetHandle()), "start microphone meeting recognition"));
-        onReady?.Invoke();
+            latestPlayback = diarization is null ? ToPlaybackUpdate(update, playbackFallback) : update);
+        var microphoneProgress = new InlineProgress(update => latestMicrophone = ToMicrophoneUpdate(update, microphoneFallback));
         while (audio.WaitToReadAsync(token).AsTask().GetAwaiter().GetResult())
             while (audio.TryRead(out var packet))
             {
@@ -100,13 +99,13 @@ public sealed partial class NativeAudioEngine
         NativeAudioApi.Check(NativeAudioApi.StreamFinish(microphoneSession, out var microphoneResult), "finish microphone meeting recognition");
         using var microphoneOwned = new NativeAudioHandle(microphoneResult, NativeHandleKind.Result);
         token.ThrowIfCancellationRequested();
-        var playbackRecognition = ReadResult(playbackResult, model.Family!, token) with { ProcessedSamples = offset };
+        var playbackRecognition = ReadResult(playbackResult, family, token) with { ProcessedSamples = offset };
         var remote = diarization is null
             ? ToPlaybackUpdate(playbackRecognition, playbackFallback, true)
             : diarization.CreateFinal(playbackResult, playbackRecognition.SpeechText
                 ?? throw new InvalidDataException("The ASR model returned no authoritative meeting speech."), offset, token);
-        var microphoneSpeech = ReadResult(microphoneResult, model.Family!, token) with { ProcessedSamples = offset };
-        var local = ToMicrophoneUpdate(microphoneSpeech, ReadSpeechWordTimings(microphoneResult, model.Family!, microphoneSpeech.SpeechText,
+        var microphoneSpeech = ReadResult(microphoneResult, family, token) with { ProcessedSamples = offset };
+        var local = ToMicrophoneUpdate(microphoneSpeech, ReadSpeechWordTimings(microphoneResult, family, microphoneSpeech.SpeechText,
             offset, token, meeting: true), microphoneFallback, true);
         var finalTurns = TagPlayback(remote).SpeakerTurns!.Concat(TagMicrophone(local).SpeakerTurns!)
             .OrderBy(turn => turn.StartSeconds).ThenBy(turn => turn.Source).ToArray();
@@ -117,20 +116,20 @@ public sealed partial class NativeAudioEngine
         {
             if (offset + bytes / 2 > 16000L * 120 * 60)
                 throw new InvalidDataException("Meeting audio exceeds the two-hour limit.");
-            pushing = true;
-            try
-            {
-                Push(playbackSession, playbackBuffer.AsSpan(0, bytes), offset, model.Family!, playbackTranscript, playbackProgress, token, diarization);
-                Push(microphoneSession, microphoneBuffer.AsSpan(0, bytes), offset, model.Family!, microphoneTranscript, microphoneProgress, token,
-                    meeting: true);
-            }
-            finally { pushing = false; }
+            Push(playbackSession, playbackBuffer.AsSpan(0, bytes), offset, family, playbackTranscript, playbackProgress, token, diarization);
+            Push(microphoneSession, microphoneBuffer.AsSpan(0, bytes), offset, family, microphoneTranscript, microphoneProgress, token,
+                meeting: true);
             offset += bytes / 2;
-            Publish();
+            var playback = latestPlayback is null ? [] : TagPlayback(latestPlayback).SpeakerTurns ?? [];
+            var microphone = latestMicrophone is null ? [] : TagMicrophone(latestMicrophone).SpeakerTurns ?? [];
+            var turns = playback.Concat(microphone).Where(turn => turn.EndSeconds * 16000 <= offset)
+                .OrderBy(turn => turn.StartSeconds).ThenBy(turn => turn.Source).ToArray();
+            var speech = MergeSpeech(turns);
+            progress.Report(new(speech, false, speech) { ProcessedSamples = offset, SpeakerTurns = turns });
         }
     }
 
-    private NativeAudioHandle CreateAdditionalStreamingSession(AudioModel model, RecognitionOptions options, CancellationToken token, int historySteps)
+    private NativeAudioHandle CreateAdditionalStreamingSession(AudioModel model, RecognitionOptions options, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var entry = _inventory!.Entries[model.Id];
@@ -145,7 +144,7 @@ public sealed partial class NativeAudioEngine
                     throw new InvalidOperationException("Cannot create native microphone meeting options.");
                 if (sessionOptions != 0)
                     NativeAudioApi.Check(NativeAudioApi.OptionsSet(sessionOptions, "vibevoice_asr_streaming.max_history_steps",
-                        historySteps.ToString(System.Globalization.CultureInfo.InvariantCulture)), "bound microphone meeting recognition history");
+                        MeetingHistorySteps.ToString(System.Globalization.CultureInfo.InvariantCulture)), "bound microphone meeting recognition history");
                 // The playback session and diarizer are already resident. Admit only the
                 // additional session's execution weights and workspace against free memory.
                 NativeMemory.CheckBudget(entry.Bytes, NativeMemory.MaximumStreamFrames * sizeof(float), _headroom);
@@ -268,7 +267,7 @@ public sealed partial class NativeAudioEngine
         if (!_inventory.Models.Contains(model) || model.ModelPath is null)
             throw new InvalidDataException("Meeting recognition requires an unchanged model selection from the connected catalog.");
         var companion = FindDiarizationModel();
-        var key = new SessionKey(model.Id, "streaming", options.Backend, options.DeviceIndex, 4096);
+        var key = new SessionKey(model.Id, "streaming", options.Backend, options.DeviceIndex, MeetingHistorySteps);
         if (_sessionKey != key || _diarization is null || _diarization.Backend != options.Backend ||
             _diarization.DeviceIndex != options.DeviceIndex)
         {
@@ -276,7 +275,7 @@ public sealed partial class NativeAudioEngine
             NativeMemory.CheckBudget(checked(_inventory.Entries[model.Id].Bytes + _inventory.Entries[companion.Id].Bytes),
                 NativeMemory.MaximumStreamFrames * sizeof(float), _headroom);
         }
-        EnsureSession(model, "streaming", NativeMemory.MaximumStreamFrames * sizeof(float), options, token, 4096);
+        EnsureSession(model, "streaming", NativeMemory.MaximumStreamFrames * sizeof(float), options, token, MeetingHistorySteps);
         _diarization ??= new NativeDiarizationSession(_registry.DangerousGetHandle(), companion,
             _inventory.Entries[companion.Id], _integrity, options, _threads, _headroom, model.Family!, token);
     }

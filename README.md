@@ -146,8 +146,10 @@ toolchains, commands, and precompiled runtime storage.
   switching models. Unconfigured meetings use installed Nemotron ASR plus
   Nemotron 3 Diarization, then installed Kroko with that companion, then
   VibeVoice ASR Streaming 1.5B, including when the companion is absent. Auto
-  skips a candidate that measured slower than 0.50x real time on the selected
-  device and says so in the Meetings window. Remote speaker labels arrive as
+  measures microphone and playback recognition together on a public sample.
+  For unconfigured meetings it skips a candidate that needs more than half
+  the sample duration and explains the change in the Meetings window.
+  An explicit choice that exceeds this limit fails Start. Remote speaker labels arrive as
   the diarizer closes speech intervals; continuous speech can delay them beyond
   the four-second processing chunk. Ordinary dictation stays plain ASR.
   Automatic Teams detection offers a notetaker prompt when Teams holds an active
@@ -160,7 +162,7 @@ toolchains, commands, and precompiled runtime storage.
   A selected Teams process supplies speaker naming, the call title, and automatic
   stop when the call ends. It does not route audio.
   Other app audio on those outputs can be included. Pause/Resume keeps
-  one recognition stream; End meeting finishes pending speech. Audio stays in
+  both streams open. End meeting finishes pending speech. Audio stays in
   bounded memory.
   The capture limit is two hours; long-session speaker accuracy and the 5–10
   second update target need qualification on each model/backend combination.

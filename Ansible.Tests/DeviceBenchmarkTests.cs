@@ -6,6 +6,88 @@ namespace Ansible.Tests;
 public sealed class DeviceBenchmarkTests
 {
     [Fact]
+    public void WorkerResetsBetweenTrialsAndUsesTheMedianOfThreeAfterWarmup()
+    {
+        var times = new Queue<double>([800, 105, 112, 95]);
+        var needsReset = false;
+        var median = DeviceBenchmarkWorker.WarmMedian(() =>
+        {
+            Assert.False(needsReset);
+            needsReset = true;
+            return times.Dequeue();
+        }, () => needsReset = false);
+
+        Assert.Empty(times);
+        Assert.Equal(105, median);
+    }
+
+    [Fact]
+    public void MeetingTrialProcessesBothSourcesOnOneTimelineAndChecksAnchorsAcrossTurns()
+    {
+        var pcm = new byte[32000];
+        pcm[0] = 1;
+        pcm[^1] = 123;
+        var playback = new MeetingTurn("Speaker 0", 0, 0.5, "Mother") { Source = MeetingAudioSource.Playback };
+        var microphone = new MeetingTurn("You", 0.2, 1, "mother nature") { Source = MeetingAudioSource.Microphone };
+        NativeAudioEngine.MeasureMeetingSample(pcm, (audio, progress) =>
+        {
+            Assert.True(audio.TryRead(out var packet));
+            Assert.Equal(pcm, packet.Playback);
+            Assert.Equal(pcm, packet.Microphone);
+            Assert.False(audio.TryRead(out _));
+            Assert.True(audio.Completion.IsCompletedSuccessfully);
+            progress.Report(new("Mother", false, "Mother") { SpeakerTurns = [playback] });
+            progress.Report(new("Mother mother nature", false, "Mother mother nature") { SpeakerTurns = [playback, microphone] });
+            return new("Mother mother nature Nature", true, "Mother mother nature Nature")
+            {
+                ProcessedSamples = 16000,
+                SpeakerTurns = [playback, microphone, playback with { StartSeconds = 0.5, EndSeconds = 1, Text = "Nature" }]
+            };
+        });
+    }
+
+    [Theory]
+    [InlineData(MeetingAudioSource.Playback, true)]
+    [InlineData(MeetingAudioSource.Playback, false)]
+    [InlineData(MeetingAudioSource.Microphone, true)]
+    [InlineData(MeetingAudioSource.Microphone, false)]
+    public void OneSourceCannotMaskMissingLiveSpeechOrAnIncorrectFinal(MeetingAudioSource missing, bool live)
+    {
+        var playback = new MeetingTurn("Speaker 0", 0, 1, "Mother Nature") { Source = MeetingAudioSource.Playback };
+        var microphone = new MeetingTurn("You", 0, 1, "Mother Nature") { Source = MeetingAudioSource.Microphone };
+        var working = missing == MeetingAudioSource.Playback ? microphone : playback;
+        var error = Assert.Throws<InvalidDataException>(() =>
+            NativeAudioEngine.MeasureMeetingSample(new byte[32000], (_, progress) =>
+            {
+                progress.Report(new("Mother Nature", false, "Mother Nature")
+                    { SpeakerTurns = live ? [working] : [playback, microphone] });
+                return new("Mother Nature", true, "Mother Nature")
+                {
+                    ProcessedSamples = 16000,
+                    SpeakerTurns = live ? [playback, microphone] : [working, working with { Source = missing, Text = "wrong" }]
+                };
+            }));
+        Assert.Contains(missing.ToString(), error.Message);
+        Assert.True(DeviceBenchmarkWorker.ClassifyFailure(NativeBackend.Vulkan, error).Fatal);
+    }
+
+    [Theory]
+    [InlineData(false, 16000)]
+    [InlineData(true, 15999)]
+    [InlineData(true, 32000)]
+    public void MeetingTrialRequiresFinalizationOverExactlyOneSampleDuration(bool final, int processed)
+    {
+        var speaker = new MeetingTurn("Speaker 0", 0, 1, "Mother Nature") { Source = MeetingAudioSource.Playback };
+        var update = new TranscriptUpdate("Mother Nature Mother Nature", false, "Mother Nature Mother Nature")
+            { SpeakerTurns = [speaker, speaker with { Source = MeetingAudioSource.Microphone, SpeakerId = "You" }] };
+        Assert.Throws<InvalidDataException>(() => NativeAudioEngine.MeasureMeetingSample(new byte[32000], (_, progress) =>
+        {
+            progress.Report(update);
+            return update with { ProcessedSamples = processed, IsFinal = final };
+        }));
+    }
+
+    [Fact]
     public void AutoIsDefaultAndExistingEnumValuesRemainStable()
     {
         Assert.Equal(NativeBackend.Auto, new RecognitionOptions().Backend);

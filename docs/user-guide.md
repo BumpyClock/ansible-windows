@@ -710,14 +710,14 @@ Meetings use the recognition processor (Auto, CPU, or GPU), language hint, and
 vocabulary snapshotted at Start. Custom vocabulary applies only when the meeting
 ASR supports it. Later setting changes do not affect an active meeting.
 Dictation and model changes are unavailable while a meeting owns the recognition
-resources. Auto qualification for a paired meeting admits both weights together
-and requires speaker activity on the public sample. It also compares the
-selected device's measurement with the sample's duration: a candidate slower
-than 0.50x real time cannot keep up with a live meeting, so an unconfigured
-meeting moves on to the next candidate (paired Kroko, then VibeVoice) and the
-Meetings window shows a **Speaker model changed** notice naming the skipped
-model, its measured pace, and the model in use. A manual processor choice
-skips that check. The caption shows the measured pace of the chosen model.
+resources. Auto measures both recognition streams together using a public
+sample on each channel. For paired models it also checks playback speaker
+activity. The selected processor must finish within half the sample duration
+(0.50x real time) to leave room for capture and slower passages. If an
+unconfigured meeting exceeds this limit, Ansible tries the next candidate and
+shows a **Speaker model changed** notice with the measured pace and model
+change. An explicit model choice that exceeds the limit fails Start.
+Choosing CPU or GPU manually skips this measurement.
 
 Text appears throughout the meeting as native chunks finish. The default
 microphone and system playback are recognized separately on the same meeting
@@ -778,9 +778,8 @@ memory, or other optional naming and refinement failures leave editable speaker
 labels in place and write a trace warning; they do not add diagnostic status
 cards. Chunk timestamps use native input sample positions; audio during pauses
 is excluded. Update latency and long-session speaker continuity remain
-unqualified. Separate microphone and playback recognition uses additional
-model memory and inference work. The device's paired-model qualification does
-not establish combined two-stream live performance.
+unqualified. The combined measurement excludes physical device capture,
+Teams observations, storage and the user interface.
 
 **Pause** stops capture and transcript updates. **Resume** continues the same
 meeting and processes retained pending speech. Speech during the pause is not

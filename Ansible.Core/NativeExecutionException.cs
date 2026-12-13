@@ -38,7 +38,10 @@ internal sealed class NativeExecutionException(string message, string operation 
             Message.Contains("graph allocator", StringComparison.OrdinalIgnoreCase);
     private bool IsExecutionOperation => operation.StartsWith("create the native recognition session", StringComparison.Ordinal) ||
         operation is "transcribe the recording" or "benchmark public sample" or "start native dictation" or
-            "process a dictation audio chunk" or "finish native dictation";
+            "process a dictation audio chunk" or "finish native dictation" or
+            "create the microphone meeting recognition session" or
+            "start playback meeting recognition" or "start microphone meeting recognition" or
+            "finish playback meeting recognition" or "finish microphone meeting recognition";
     internal bool IsQualificationFatal => IsMemoryFailure || !IsExecutionOperation ||
         StatusCode is not (int)NativeStatus.Runtime and not (int)NativeStatus.NotAvailable;
     internal bool CanRetry => !IsQualificationFatal;

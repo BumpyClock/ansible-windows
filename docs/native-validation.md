@@ -17,8 +17,9 @@ The native build pins audio.cpp v0.9.0, applies tracked patches including
 optional Vulkan. Compiled families include `nemotron_3_diar`. The patch publishes
 cumulative Nemotron token timestamps on stream updates. Paired meetings combine
 playback ASR timestamps with the Nemotron 3 diarizer on the same playback stream.
-Microphone ASR runs separately and retains local-source identity. Qualification
-of the playback pair alone does not qualify the combined two-stream workload.
+Microphone ASR runs separately and retains local-source identity. Auto measures
+the two streams together. The playback-only functional checks below have a
+narrower scope.
 
 The [catalog](../tools/audio-models.json) pins each model's revision, file length,
 SHA-256, license, task, and capabilities. Use those capabilities rather than assuming
@@ -220,8 +221,9 @@ memory checks and deadlines.
 
 Each engine caches runtime content hashes against opened-file identity. Auto
 still checks dependency membership, file changes and hardware/driver identity
-before reusing a selection. The main DLL is hashed once. Cache identity version
-4 invalidates earlier qualification entries after this measurement change.
+before reusing a selection. The main DLL is hashed once. Dictation uses cache
+identity version 5. Version 6 distinguishes two-channel meeting measurements
+from earlier playback-only entries.
 
 On 2026-10-11, Auto qualification on pinned Moonshine Tiny Q8 used the
 14.07-second bundled Mother Nature sample, CPU and Vulkan, and four threads.
@@ -240,6 +242,16 @@ audio feed time and is not pure inference latency. These measurements do not
 qualify other models, long live dictation, or meeting history.
 
 ## Meeting qualification
+
+The Auto worker runs the same public PCM on microphone and playback over one
+shared timeline. It starts the native sessions before timing, then measures
+both streams from input processing through attribution and final recognition.
+Each source must produce live speech and the expected final phrase. Paired
+models must also show diarizer activity. The worker discards a warmup and
+returns the median of three trials. A meeting must use at most half the
+sample duration. Older single-stream meeting measurements are ignored.
+Dictation keeps its existing cache. Physical capture, Teams, optional timing
+refinement and UI latency require separate checks.
 
 Paired Nemotron or Kroko speaker checks use the native DLL, the public sample,
 and the selected ASR plus `nemotron-3-diarization-q8`:
@@ -364,10 +376,11 @@ microphone/video acoustic synchronization or physical multi-monitor behavior.
   apps to force a model load.
 - Unconfigured meetings use Nemotron ASR with the Nemotron 3 companion when
   both are installed. If Nemotron ASR is missing, installed Kroko uses that
-  companion. Recognition and the diarizer share the captured stream, joint
-  memory admission, and native reset or disposal. If no paired Nemotron or Kroko
+  companion. Playback ASR and the diarizer share playback audio, joint memory
+  admission, and native reset or disposal. If no paired Nemotron or Kroko
   ASR is available, meetings keep VibeVoice streaming with a 4096-step rolling
-  native history, including when the companion is absent. Capture is limited to two hours and Pause/Resume keeps one stream.
+  native history, including when the companion is absent. Capture is limited
+  to two hours. Pause/Resume keeps the microphone and playback streams open.
   Those limits are not evidence of two-hour speaker accuracy or latency.
   `NativeMeetingTests` covers the retained VibeVoice path. Paired speaker
   checks use `Test-SpeakerModels.ps1` when the native runtime and weights are
