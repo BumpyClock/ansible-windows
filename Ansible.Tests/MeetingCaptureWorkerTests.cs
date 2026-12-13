@@ -472,19 +472,28 @@ public sealed class MeetingCaptureWorkerTests
     [Fact]
     public async Task ScannerPreparedButUnadoptedOutputIsReleasedAfterScannerJoins()
     {
-        var devices = new FakeDevices();
+        using var readGate = new ManualResetEventSlim();
+        using var openGate = new ManualResetEventSlim();
+        var devices = new FakeDevices { OpenLoopbackGate = openGate };
+        devices.Microphone.ReadGate = readGate;
         await using var capture = await StartAsync(devices, TimeSpan.FromMilliseconds(20));
-        using var gate = new ManualResetEventSlim();
-        devices.OpenLoopbackGate = gate;
         var output = devices.AddOutput("late");
-        await devices.OpenLoopbackEntered.Task.WaitAsync(WaitLimit);
-        var stop = capture.StopAsync();
+        Task stop;
         try
         {
+            await WaitUntilAsync(() => devices.Microphone.ReadThreads.Length > 0);
+            await devices.OpenLoopbackEntered.Task.WaitAsync(WaitLimit);
+            stop = capture.StopAsync();
             Assert.False(stop.IsCompleted);
             Assert.Equal(0, output.Disposals);
+            openGate.Set();
+            await WaitUntilAsync(() => devices.Events.SkipWhile(e => e.Event != "late.open").Any(e => e.Event == "catalog.ids"));
         }
-        finally { gate.Set(); }
+        finally
+        {
+            openGate.Set();
+            readGate.Set();
+        }
         await stop.WaitAsync(WaitLimit);
 
         Assert.False(output.IsStarted);
@@ -754,7 +763,7 @@ public sealed class MeetingCaptureWorkerTests
         public Func<int, Exception?>? CatalogError { get; init; }
         public ManualResetEventSlim? OpenMicrophoneGate { get; init; }
         public TaskCompletionSource OpenMicrophoneEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public ManualResetEventSlim? OpenLoopbackGate { get; set; }
+        public ManualResetEventSlim? OpenLoopbackGate { get; init; }
         public TaskCompletionSource OpenLoopbackEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public IReadOnlyList<(string Event, int Thread)> Events => [.. _events];
 
@@ -830,6 +839,7 @@ public sealed class MeetingCaptureWorkerTests
         public Exception? StartError { get; set; }
         public Exception? StopError { get; set; }
         public Exception? DisposeError { get; set; }
+        public ManualResetEventSlim? ReadGate { get; set; }
         public Action? OnStop { get; set; }
         public Func<long, uint>? Flags { get; set; }
         public Func<long, ulong?>? Timestamp { get; set; }
@@ -866,6 +876,7 @@ public sealed class MeetingCaptureWorkerTests
         {
             ObjectDisposedException.ThrowIf(Disposals > 0, this);
             _readThreads.TryAdd(Environment.CurrentManagedThreadId, 0);
+            if (ReadGate is { } gate && !gate.Wait(WaitLimit)) throw new TimeoutException("Audio read gate timed out.");
             if (ReadError is { } error) throw error;
             var start = Interlocked.Read(ref _startClock);
             if (start < 0) return null;

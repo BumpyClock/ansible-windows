@@ -326,6 +326,11 @@ internal sealed class MeetingCapture : IMeetingCapture
     {
         while (_scans.TryDequeue(out var scan))
         {
+            if (_stop.IsCancellationRequested)
+            {
+                _scans.Enqueue(scan);
+                return;
+            }
             switch (scan)
             {
                 case OutputScannerFailed stopped:
