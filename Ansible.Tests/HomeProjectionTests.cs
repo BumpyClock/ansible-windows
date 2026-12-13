@@ -27,7 +27,7 @@ public sealed class HomeProjectionTests
     }
 
     [Fact]
-    public void FilteringHistoryKeepsTheTodayCountAndTheMatchingDateGroup()
+    public void FilteringHistoryShowsOnlyTheMatchingDateGroup()
     {
         var today = new DateTime(2026, 10, 20);
         DateTimeOffset Local(int day) => new(today.AddDays(day).AddHours(12),
@@ -36,7 +36,6 @@ public sealed class HomeProjectionTests
 
         var model = HomeHistoryProjection.Create(items, "OLDER", false, _ => Named("Speech model"), today);
 
-        Assert.Equal(2, model.TodayCount);
         var group = Assert.Single(model.Groups);
         Assert.Equal("Yesterday", group.Label);
         var entry = Assert.Single(group.Entries);
@@ -160,8 +159,9 @@ public sealed class HomeProjectionTests
         Assert.Null(empty.StreakText);
         Assert.Equal(0, empty.Dictations);
         Assert.Equal(0, loaded.Dictations);
-        Assert.Empty(empty.Activity);
-        Assert.Empty(empty.HourlyActivity);
+        Assert.Equal("--", empty.PaceText);
+        Assert.Empty(empty.Models);
+        Assert.True(HomeInsightsProjection.CreateActivity(empty.HourlyActivity, today, false).IsEmpty);
     }
 
     [Fact]
@@ -187,15 +187,15 @@ public sealed class HomeProjectionTests
     public void InsightsCountDictationWordsAndCompareModelsAgainstAllSessions()
     {
         var time = new DateTimeOffset(2026, 10, 20, 12, 0, 0, TimeSpan.Zero);
-        UsageEntry Entry(string model, UsageSource source, int words) => new()
+        UsageEntry Entry(string model, UsageSource source, int words, int seconds) => new()
         {
             Id = Guid.NewGuid(), CompletedAt = time, ModelId = model, Source = source, Words = words,
-            RecordingSeconds = source == UsageSource.Dictation ? 30 : 0, ElapsedSeconds = 1
+            RecordingSeconds = seconds, ElapsedSeconds = 1
         };
         var document = new UsageDocument
         {
-            Entries = [Entry("primary", UsageSource.Dictation, 30), Entry("primary", UsageSource.Dictation, 30),
-                Entry("file", UsageSource.File, 600)]
+            Entries = [Entry("primary", UsageSource.Dictation, 30, 30), Entry("primary", UsageSource.Dictation, 30, 60),
+                Entry("file", UsageSource.File, 600, 0)]
         };
 
         var model = Stats(HomeInsightsProjection.Create(document, null, Named, new DateOnly(2026, 10, 20), TimeZoneInfo.Utc));
@@ -203,11 +203,37 @@ public sealed class HomeProjectionTests
         Assert.Equal("2", model.SessionsText);
         Assert.Equal(2, model.Dictations);
         Assert.Equal("60", model.WordsText);
-        Assert.Equal("60", model.PaceText);
+        Assert.Equal("40", model.PaceText);
+        Assert.Equal(["primary", "file"], model.Models.Select(row => row.DisplayName));
         Assert.Equal(2, model.Models[0].Sessions);
         Assert.All(model.Models, row => Assert.Equal(3, row.MaximumSessions));
-        Assert.Equal(2, model.Activity[new DateOnly(2026, 10, 20)]);
-        Assert.Equal(1.ToString("N1"), model.MicrophoneMinutesText);
+        Assert.Equal(1.5.ToString("N1"), model.MicrophoneMinutesText);
+    }
+
+    [Fact]
+    public void FilesAloneRankTheFiveMostUsedModelsWithoutCreatingDictationActivity()
+    {
+        var today = new DateOnly(2026, 10, 20);
+        var usage = new UsageDocument
+        {
+            Entries = new[] { "e", "a", "d", "c", "b", "f", "f" }.Select(id => new UsageEntry
+            {
+                Id = Guid.NewGuid(), CompletedAt = new DateTimeOffset(2026, 10, 20, 12, 0, 0, TimeSpan.Zero),
+                ModelId = id, Source = UsageSource.File, Words = 60, RecordingSeconds = 0, ElapsedSeconds = 1
+            }).ToArray()
+        };
+
+        var model = Stats(HomeInsightsProjection.Create(usage, null, Named, today, TimeZoneInfo.Utc));
+
+        Assert.Equal(["f", "a", "b", "c", "d"], model.Models.Select(row => row.DisplayName));
+        Assert.Equal(2, Assert.Single(model.Models, row => row.IsPrimary).Sessions);
+        Assert.All(model.Models, row => Assert.Equal(7, row.MaximumSessions));
+        Assert.Equal("0", model.SessionsText);
+        Assert.Equal("0", model.WordsText);
+        Assert.Equal("--", model.PaceText);
+        Assert.Null(model.StreakText);
+        Assert.Null(model.LastDictationText);
+        Assert.True(HomeInsightsProjection.CreateActivity(model.HourlyActivity, today, false).IsEmpty);
     }
 
     [Fact]
@@ -225,14 +251,15 @@ public sealed class HomeProjectionTests
             ]
         };
 
-        var model = Stats(HomeInsightsProjection.Create(usage, null, _ => null, new DateOnly(2026, 10, 20), TimeZoneInfo.Utc));
+        var today = new DateOnly(2026, 10, 20);
+        var model = Stats(HomeInsightsProjection.Create(usage, null, _ => null, today, TimeZoneInfo.Utc));
 
         Assert.Equal("--", model.WordsText);
         Assert.Equal("--", model.PaceText);
         Assert.Equal("2", model.SessionsText);
         Assert.Equal(3.ToString("N1"), model.MicrophoneMinutesText);
         Assert.Contains("no word count", model.Footnote);
-        Assert.Equal(2, model.Activity[new DateOnly(2026, 10, 20)]);
+        Assert.Equal("2 dictations", HomeInsightsProjection.CreateActivity(model.HourlyActivity, today, false).TotalText);
     }
 
     [Fact]
@@ -255,7 +282,7 @@ public sealed class HomeProjectionTests
         Assert.Equal("60", model.WordsText);
         Assert.Equal("120", model.PaceText);
         Assert.Equal(2, model.Models.Count);
-        Assert.Equal(1, model.Activity[new DateOnly(2026, 10, 20)]);
+        Assert.Equal("1", model.SessionsText);
     }
 
     [Theory]
@@ -296,7 +323,7 @@ public sealed class HomeProjectionTests
     }
 
     [Fact]
-    public void DictationActivityUsesLocalCalendarBoundariesAndExcludesFiles()
+    public void DictationActivityReinterpretsTheSameEntriesInTheSelectedTimeZoneAndExcludesFiles()
     {
         var zone = TimeZoneInfo.CreateCustomTimeZone("Test West", TimeSpan.FromHours(-7), "Test West", "Test West");
         var today = new DateOnly(2026, 10, 20);
@@ -312,18 +339,19 @@ public sealed class HomeProjectionTests
         };
 
         var model = Stats(HomeInsightsProjection.Create(usage, null, Named, today, zone));
+        var utc = Stats(HomeInsightsProjection.Create(usage, null, Named, today, TimeZoneInfo.Utc));
 
-        Assert.Equal(1, model.Activity[today.AddDays(-1)]);
-        Assert.Equal(1, model.Activity[today]);
         Assert.Equal("2 days streak", model.StreakText);
         Assert.Equal(3, Assert.Single(model.Models).Sessions);
-        Assert.Equal(
-            [new HomeActivityHour(today.AddDays(-1), 23, 1), new HomeActivityHour(today, 0, 1)],
-            model.HourlyActivity);
         var chart = HomeInsightsProjection.CreateActivity(model.HourlyActivity, today, false);
         Assert.Equal(1, chart.Hours[23].Dictations);
         Assert.Equal(1, chart.Hours[0].Dictations);
         Assert.Equal(0, chart.Hours[1].Dictations);
+        Assert.Equal("1 day streak", utc.StreakText);
+        var utcChart = HomeInsightsProjection.CreateActivity(utc.HourlyActivity, today, false);
+        Assert.Equal(1, utcChart.Hours[6].Dictations);
+        Assert.Equal(1, utcChart.Hours[7].Dictations);
+        Assert.Equal("2 dictations", utcChart.TotalText);
     }
 
     [Fact]
@@ -379,8 +407,11 @@ public sealed class HomeProjectionTests
         };
 
         var model = Stats(HomeInsightsProjection.Create(usage, null, Named, today, TimeZoneInfo.Utc));
+        var nextDay = Stats(HomeInsightsProjection.Create(usage, null, Named, today.AddDays(1), TimeZoneInfo.Utc));
 
         Assert.Equal("2 days streak", model.StreakText);
+        Assert.Null(nextDay.StreakText);
+        Assert.Equal("2", nextDay.SessionsText);
     }
 
     [Fact]
@@ -461,7 +492,7 @@ public sealed class HomeProjectionTests
         var model = Stats(HomeInsightsProjection.Create(usage, null, _ => Named("Model"), today, zone));
         var chart = HomeInsightsProjection.CreateActivity(model.HourlyActivity, today, false);
 
-        Assert.Equal(new HomeActivityHour(today, 1, 2), Assert.Single(model.HourlyActivity));
+        Assert.Equal("1 day streak", model.StreakText);
         Assert.Equal(2, chart.Hours[1].Dictations);
         Assert.Equal(2, chart.Hours.Sum(hour => hour.Dictations));
     }

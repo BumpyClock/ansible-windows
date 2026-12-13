@@ -37,7 +37,6 @@ internal sealed record HomeUsageStats(
     string MicrophoneMinutesText,
     string Footnote,
     IReadOnlyList<HomeModelViewModel> Models,
-    IReadOnlyDictionary<DateOnly, int> Activity,
     IReadOnlyList<HomeActivityHour> HourlyActivity,
     string? StreakText,
     int Dictations,
@@ -70,50 +69,61 @@ internal static class HomeInsightsProjection
                 new HomeUsageUnavailable(usageError ?? "Usage statistics are not available yet."));
         }
 
-        var summary = UsageSummary.Create(usage.Entries, today, timeZone);
-        var totalSessions = Math.Max(1, summary.Sessions);
-        var models = summary.Models.Take(5).Select((model, index) =>
+        var modelSessions = new Dictionary<string, int>(StringComparer.Ordinal);
+        var hours = new Dictionary<(DateOnly Day, int Hour), int>();
+        var dictations = 0;
+        var missingWordCounts = 0;
+        long? words = 0;
+        double microphoneSeconds = 0;
+        DateTimeOffset? lastDictation = null;
+        foreach (var entry in usage.Entries)
         {
-            var name = modelName(model.ModelId);
-            return new HomeModelViewModel(name?.Name ?? "Unknown model", name?.FullName ?? model.ModelId,
-                model.Sessions, totalSessions, index == 0);
-        }).ToList();
-        var dictations = usage.Entries.Where(entry => entry.Source == UsageSource.Dictation).ToArray();
-        var unknownWords = dictations.Count(entry => entry.Words is null);
-        var microphoneSeconds = dictations.Sum(entry => entry.RecordingSeconds);
-        var activity = dictations.GroupBy(entry =>
-                DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(entry.CompletedAt, timeZone).DateTime))
-            .ToDictionary(group => group.Key, group => group.Count());
-        var hourlyActivity = dictations.Select(entry => TimeZoneInfo.ConvertTime(entry.CompletedAt, timeZone))
-            .GroupBy(local => (Day: DateOnly.FromDateTime(local.DateTime), local.Hour))
-            .Select(group => new HomeActivityHour(group.Key.Day, group.Key.Hour, group.Count())).ToArray();
+            modelSessions[entry.ModelId] = modelSessions.GetValueOrDefault(entry.ModelId) + 1;
+            if (entry.Source != UsageSource.Dictation) continue;
+
+            dictations++;
+            words += entry.Words;
+            if (entry.Words is null) missingWordCounts++;
+            microphoneSeconds += entry.RecordingSeconds;
+            var local = TimeZoneInfo.ConvertTime(entry.CompletedAt, timeZone);
+            var hour = (DateOnly.FromDateTime(local.DateTime), local.Hour);
+            hours[hour] = hours.GetValueOrDefault(hour) + 1;
+            if (lastDictation is null || local > lastDictation) lastDictation = local;
+        }
+
+        var activeDays = hours.Keys.Select(hour => hour.Day).ToHashSet();
         var streak = 0;
-        var cursor = activity.ContainsKey(today) ? today : today.AddDays(-1);
-        while (activity.ContainsKey(cursor))
+        var cursor = activeDays.Contains(today) ? today : today.AddDays(-1);
+        while (activeDays.Contains(cursor))
         {
             streak++;
             cursor = cursor.AddDays(-1);
         }
-        var lastDictation = usageError is null && dictations.Length > 0
-            ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(dictations.Max(entry => entry.CompletedAt), timeZone).DateTime)
-            : (DateOnly?)null;
-        var footnote = unknownWords > 0
-            ? $"Word count and pace unavailable. {unknownWords:N0} {(unknownWords == 1 ? "dictation has" : "dictations have")} no word count. Microphone time includes pauses."
-            : dictations.Length == 0 ? "No completed dictations yet." : "Pace uses microphone time, including pauses.";
+
+        var models = modelSessions.OrderByDescending(pair => pair.Value)
+            .ThenBy(pair => pair.Key, StringComparer.Ordinal)
+            .Take(5).Select((pair, index) =>
+            {
+                var name = modelName(pair.Key);
+                return new HomeModelViewModel(name?.Name ?? "Unknown model", name?.FullName ?? pair.Key,
+                    pair.Value, usage.Entries.Count, index == 0);
+            }).ToArray();
+        var pace = microphoneSeconds > 0 ? words * 60.0 / microphoneSeconds : null;
+        var footnote = missingWordCounts > 0
+            ? $"Word count and pace unavailable. {missingWordCounts:N0} {(missingWordCounts == 1 ? "dictation has" : "dictations have")} no word count. Microphone time includes pauses."
+            : dictations == 0 ? "No completed dictations yet." : "Pace uses microphone time, including pauses.";
         return new HomeInsightsViewModel(today, new HomeUsageStats(
-            PaceText: unknownWords == 0
-                ? summary.WordsPerMinute?.ToString("N0", CultureInfo.CurrentCulture) ?? UnknownNumber
-                : UnknownNumber,
-            SessionsText: summary.DictationSessions.ToString("N0", CultureInfo.CurrentCulture),
-            WordsText: unknownWords == 0 ? summary.DictatedWords.ToString("N0", CultureInfo.CurrentCulture) : UnknownNumber,
+            PaceText: pace?.ToString("N0", CultureInfo.CurrentCulture) ?? UnknownNumber,
+            SessionsText: dictations.ToString("N0", CultureInfo.CurrentCulture),
+            WordsText: words?.ToString("N0", CultureInfo.CurrentCulture) ?? UnknownNumber,
             MicrophoneMinutesText: (microphoneSeconds / 60).ToString("N1", CultureInfo.CurrentCulture),
             Footnote: footnote,
             Models: models,
-            Activity: activity,
-            HourlyActivity: hourlyActivity,
+            HourlyActivity: hours.Select(pair =>
+                new HomeActivityHour(pair.Key.Day, pair.Key.Hour, pair.Value)).ToArray(),
             StreakText: streak == 0 ? null : $"{streak:N0} {(streak == 1 ? "day" : "days")} streak",
-            Dictations: summary.DictationSessions,
-            LastDictationText: lastDictation is { } day
+            Dictations: dictations,
+            LastDictationText: usageError is null && lastDictation is { } day
                 ? $"Last dictation {day.ToString(day.Year == today.Year ? "d MMM" : "d MMM yyyy", CultureInfo.CurrentCulture)}"
                 : null,
             Warning: usageError));
@@ -124,9 +134,11 @@ internal static class HomeInsightsProjection
     {
         var days = month ? 30 : 7;
         var start = today.AddDays(1 - days);
-        var selected = activity.Where(item => item.Day >= start && item.Day <= today)
-            .GroupBy(item => item.Hour).ToDictionary(group => group.Key, group => group.Sum(item => item.Dictations));
-        var counts = Enumerable.Range(0, 24).Select(hour => selected.GetValueOrDefault(hour)).ToArray();
+        var counts = new int[24];
+        foreach (var item in activity)
+        {
+            if (item.Day >= start && item.Day <= today) counts[item.Hour] += item.Dictations;
+        }
         var maximum = counts.Max();
         var total = counts.Sum(count => (long)count);
         var hours = counts.Select((count, hour) =>
