@@ -235,6 +235,20 @@ public sealed class NativeBoundaryTests
     }
 
     [Fact]
+    public void VibeVoiceSilenceMarkersRequireVerifiedZeroPcmAndNoSpeechMetadata()
+    {
+        const string family = "vibevoice_asr_streaming";
+        const string markers = "[Silence] [Silence] [Silence]";
+        Assert.Equal("", NativeTranscript.Normalize(family, markers, [], [], zeroPcm: true).SpeechText);
+        Assert.Equal("", NativeTranscript.Normalize(family, "", [], [], zeroPcm: true).SpeechText);
+        Assert.Null(NativeTranscript.Normalize(family, markers, [], []).SpeechText);
+        Assert.Null(NativeTranscript.Normalize(family, markers, [""], [], zeroPcm: true).SpeechText);
+        Assert.Null(NativeTranscript.Normalize(family, "[Silence] words", [], [], zeroPcm: true).SpeechText);
+        Assert.Null(NativeTranscript.Normalize(family, "Speaker0:", [], [], zeroPcm: true).SpeechText);
+        Assert.Null(NativeTranscript.Normalize("vibevoice_asr", markers, [], [], zeroPcm: true).SpeechText);
+    }
+
+    [Fact]
     public void StreamingFallbackDoesNotReplaceIncompleteMetadataOrOtherFamilies()
     {
         Assert.Null(NativeTranscript.Normalize("vibevoice_asr_streaming", "Speaker0: hello", ["hello", ""], []).SpeechText);

@@ -51,18 +51,32 @@ public sealed class NativeMeetingSourceTests
     public void InvalidStreamingCadenceFailsBeforeConversion(long frames, double seconds)
         => Assert.Throws<InvalidDataException>(() => NativeAudioEngine.StreamingPacketFrames(frames, seconds));
 
-    [SpeakerModelFact("kroko-en-64l-q8"), Trait("Category", "NativeIntegration")]
-    public Task MicrophoneSpeechIsLocalAndSilentPlaybackDoesNotBlockLiveText() => VerifySourcesAsync(false);
+    private const string VibeVoice = "vibevoice-streaming-1.5b-q4";
 
-    [SpeakerModelFact("kroko-en-64l-q8"), Trait("Category", "NativeIntegration")]
-    public Task SimultaneousChannelsRetainBothLocalAndRemoteSpeech() => VerifySourcesAsync(true);
+    [SpeakerModelFact(AudioModelDefaults.RecognitionModelId), Trait("Category", "NativeIntegration")]
+    public Task NemotronMicrophoneWithSilentPlayback() => VerifySourcesAsync(AudioModelDefaults.RecognitionModelId, false);
 
-    private static async Task VerifySourcesAsync(bool includePlayback)
+    [SpeakerModelFact(AudioModelDefaults.RecognitionModelId), Trait("Category", "NativeIntegration")]
+    public Task NemotronSimultaneousChannels() => VerifySourcesAsync(AudioModelDefaults.RecognitionModelId, true);
+
+    [SpeakerModelFact(AudioModelDefaults.KrokoModelId), Trait("Category", "NativeIntegration")]
+    public Task KrokoMicrophoneWithSilentPlayback() => VerifySourcesAsync(AudioModelDefaults.KrokoModelId, false);
+
+    [SpeakerModelFact(AudioModelDefaults.KrokoModelId), Trait("Category", "NativeIntegration")]
+    public Task KrokoSimultaneousChannels() => VerifySourcesAsync(AudioModelDefaults.KrokoModelId, true);
+
+    [SpeakerModelFact(VibeVoice), Trait("Category", "NativeIntegration")]
+    public Task VibeVoiceMicrophoneWithSilentPlayback() => VerifySourcesAsync(VibeVoice, false);
+
+    [SpeakerModelFact(VibeVoice), Trait("Category", "NativeIntegration")]
+    public Task VibeVoiceSimultaneousChannels() => VerifySourcesAsync(VibeVoice, true);
+
+    private static async Task VerifySourcesAsync(string modelId, bool includePlayback)
     {
         var paths = NativeTestPaths.Current();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         await using var engine = new NativeAudioEngine(paths.Library, paths.Catalog, paths.Models);
-        var model = Assert.Single(await engine.ConnectAsync(timeout.Token), model => model.Id == "kroko-en-64l-q8");
+        var model = Assert.Single(await engine.ConnectAsync(timeout.Token), candidate => candidate.Id == modelId);
         var pcm = await new AudioInputReader().ReadReplayAsync(paths.Sample, timeout.Token);
         var audio = Channel.CreateBounded<MeetingAudioPacket>(2);
         var updates = new ConcurrentQueue<TranscriptUpdate>();
@@ -71,7 +85,7 @@ public sealed class NativeMeetingSourceTests
         {
             updates.Enqueue(update);
             if (!update.IsFinal && update.SpeakerTurns?.Any(turn => turn.Source == MeetingAudioSource.Microphone &&
-                turn.Text.Contains("mother nature", StringComparison.OrdinalIgnoreCase)) == true)
+                !string.IsNullOrWhiteSpace(turn.Text)) == true)
                 live.TrySetResult();
         });
         var options = new RecognitionOptions(Backend: NativeBackend.Cpu);

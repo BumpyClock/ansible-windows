@@ -65,6 +65,9 @@ public sealed class NativeMeetingTests(ITestOutputHelper output)
         finally { audio.Writer.TryComplete(); await recognition; }
         Assert.NotNull(final);
         Assert.False(string.IsNullOrWhiteSpace(final.SpeechText));
+        Assert.NotNull(final.SpeakerTurns);
+        Assert.NotEmpty(final.SpeakerTurns);
+        Assert.All(final.SpeakerTurns, turn => Assert.Equal(MeetingAudioSource.Playback, turn.Source));
         output.WriteLine($"Finalization: {timer.Elapsed.TotalSeconds:F2}s; speaker label present: {final.Text.Contains("Speaker", StringComparison.OrdinalIgnoreCase)}");
     }
 

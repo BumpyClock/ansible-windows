@@ -64,6 +64,8 @@ public sealed partial class NativeAudioEngine
         var microphoneBuffer = new byte[preferred * 2];
         var used = 0;
         long offset = 0;
+        var playbackAllZero = true;
+        var microphoneAllZero = true;
         var playbackTranscript = new StreamingTranscript();
         var microphoneTranscript = new StreamingTranscript();
         var playbackFallback = new MeetingTranscript();
@@ -78,6 +80,8 @@ public sealed partial class NativeAudioEngine
                 var samples = packet.Samples;
                 _streamConsumed = true;
                 if (offset + samples > 16000L * 120 * 60) throw new InvalidDataException("Meeting audio exceeds the two-hour limit.");
+                playbackAllZero = playbackAllZero && !packet.Playback.AsSpan().ContainsAnyExcept((byte)0);
+                microphoneAllZero = microphoneAllZero && !packet.Microphone.AsSpan().ContainsAnyExcept((byte)0);
                 var index = 0;
                 while (index < packet.Playback.Length)
                 {
@@ -99,12 +103,14 @@ public sealed partial class NativeAudioEngine
         NativeAudioApi.Check(NativeAudioApi.StreamFinish(microphoneSession, out var microphoneResult), "finish microphone meeting recognition");
         using var microphoneOwned = new NativeAudioHandle(microphoneResult, NativeHandleKind.Result);
         token.ThrowIfCancellationRequested();
-        var playbackRecognition = ReadResult(playbackResult, family, token) with { ProcessedSamples = offset };
+        var playbackRecognition = ReadResult(playbackResult, family, token, zeroPcm: offset > 0 && playbackAllZero)
+            with { ProcessedSamples = offset };
         var remote = diarization is null
             ? ToPlaybackUpdate(playbackRecognition, playbackFallback, true)
             : diarization.CreateFinal(playbackResult, playbackRecognition.SpeechText
                 ?? throw new InvalidDataException("The ASR model returned no authoritative meeting speech."), offset, token);
-        var microphoneSpeech = ReadResult(microphoneResult, family, token) with { ProcessedSamples = offset };
+        var microphoneSpeech = ReadResult(microphoneResult, family, token, zeroPcm: offset > 0 && microphoneAllZero)
+            with { ProcessedSamples = offset };
         var local = ToMicrophoneUpdate(microphoneSpeech, ReadSpeechWordTimings(microphoneResult, family, microphoneSpeech.SpeechText,
             offset, token, meeting: true), microphoneFallback, true);
         var finalTurns = remote.SpeakerTurns!.Concat(local.SpeakerTurns!)

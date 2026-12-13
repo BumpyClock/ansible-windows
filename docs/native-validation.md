@@ -362,8 +362,11 @@ microphone/video acoustic synchronization or physical multi-monitor behavior.
   The app parses its speaker-attributed text for shortcut insertion. Unexpected
   output remains unknown and is not inserted; its speech-word count stays unknown.
   Meeting finalization rejects unknown speech from either source instead of
-  replacing live turns with a successful empty transcript. Known empty speech
-  remains a valid final result.
+  replacing live turns with a successful empty transcript. A VibeVoice meeting
+  channel with no speech metadata can report empty text or repeated
+  `[Silence]` markers. These count as silence only if the channel supplied
+  audio and every PCM sample was exactly zero. A single nonzero sample rules
+  out this exception. Dictation still requires authoritative speech.
 - Offline VibeVoice 7B microphone dictation buffers at most five minutes of PCM16
   in memory, then uses offline recognition after Finish. This does not enable
   native streaming or live previews for that model.

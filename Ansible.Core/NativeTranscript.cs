@@ -3,12 +3,13 @@ namespace Ansible.Core;
 internal static class NativeTranscript
 {
     public static RecognitionResult Normalize(
-        string family, string displayText, IReadOnlyList<string> segments, IReadOnlyList<string> speakerTurns)
+        string family, string displayText, IReadOnlyList<string> segments, IReadOnlyList<string> speakerTurns,
+        bool zeroPcm = false)
     {
         var speech = Join(segments) ?? Join(speakerTurns);
         if (speech is null && segments.Count == 0 && speakerTurns.Count == 0 &&
             family == "vibevoice_asr_streaming")
-            speech = ReadSpeakerAttributedSpeech(displayText);
+            speech = ReadSpeakerAttributedSpeech(displayText, zeroPcm);
         if (speech is null && SpeechContent.IsPlainSpeechFamily(family))
             speech = displayText;
         // Annotated families without authoritative speech metadata have unknown spoken content.
@@ -16,9 +17,11 @@ internal static class NativeTranscript
     }
 
     // audio.cpp's streaming finalize omits speaker turns; its display text uses these labels.
-    private static string? ReadSpeakerAttributedSpeech(string text)
+    private static string? ReadSpeakerAttributedSpeech(string text, bool zeroPcm)
     {
         text = text.Trim();
+        if (zeroPcm && text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).All(piece => piece == "[Silence]"))
+            return "";
         var labels = MeetingSpeakerLabels.Find(text);
         if (labels.Count == 0 || labels[0].Index != 0)
             return null;

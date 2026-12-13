@@ -375,7 +375,8 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
         return Marshal.PtrToStringUTF8(text) ?? throw new InvalidDataException("The native transcript pointer is null.");
     }
 
-    private static RecognitionResult ReadResult(nint result, string family, CancellationToken token, bool optionalText = false)
+    private static RecognitionResult ReadResult(nint result, string family, CancellationToken token,
+        bool optionalText = false, bool zeroPcm = false)
     {
         var text = ReadText(result, optionalText) ?? "";
         List<string> segments = [];
@@ -399,7 +400,7 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
                 ?? throw new InvalidDataException("The native speaker turn pointer is null."));
         }
         token.ThrowIfCancellationRequested();
-        return NativeTranscript.Normalize(family, text, segments, turns);
+        return NativeTranscript.Normalize(family, text, segments, turns, zeroPcm);
     }
 
     private void EnsureSession(AudioModel model, string mode, long decodedBytes, RecognitionOptions options, CancellationToken token, int historySteps = 0)
