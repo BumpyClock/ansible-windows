@@ -5,6 +5,51 @@ namespace Ansible.Tests;
 public sealed partial class DictationSessionTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingJoinsPendingDictationPublicationBeforeHistoryDrains(bool admitAnotherOperation)
+    {
+        var path = Path.Combine(_settingsDirectory, "dictation-history.json");
+        var session = Create(new FakeEngine());
+        using var resume = new ManualResetEventSlim();
+        var publishing = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.DictationCompleted += completion =>
+        {
+            publishing.SetResult(completion.OperationId);
+            resume.Wait(TimeSpan.FromSeconds(5));
+        };
+        await using (var history = new HomeDictationHistory(session, path))
+        {
+            try
+            {
+                await history.InitializeAsync();
+                await session.InitializeAsync();
+                var recording = session.StartDictationAsync();
+                await WaitForStateAsync(session, DictationPhase.Recording);
+                await session.FinishAsync();
+                await publishing.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                if (admitAnotherOperation)
+                    Assert.Equal(SessionOutcomeKind.Completed, (await session.TranscribeFileAsync("next.wav")).Kind);
+
+                var closing = session.CloseAsync();
+                await Assert.ThrowsAsync<TimeoutException>(() => closing.WaitAsync(TimeSpan.FromMilliseconds(100)));
+                resume.Set();
+                await closing.WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.Equal(SessionOutcomeKind.Completed, (await recording).Kind);
+            }
+            finally
+            {
+                resume.Set();
+                await session.CloseAsync();
+            }
+        }
+
+        await using var reloaded = new HomeDictationHistory(path);
+        await reloaded.InitializeAsync();
+        Assert.Equal(await publishing.Task, Assert.Single(reloaded.Snapshot()).OperationId);
+    }
+
+    [Theory]
     [InlineData(SessionActivity.Dictation)]
     [InlineData(SessionActivity.Replay)]
     [InlineData(SessionActivity.File)]
@@ -35,7 +80,7 @@ public sealed partial class DictationSessionTests
     }
 
     [Fact]
-    public async Task FaultingCompletionObserverDoesNotSkipLaterObserversOrTerminalAudioReset()
+    public async Task FaultingObserversDoNotSkipCompletionOrTerminalAudioReset()
     {
         var session = Create(new FakeEngine());
         try
@@ -43,8 +88,13 @@ public sealed partial class DictationSessionTests
             await session.InitializeAsync();
             var delivered = false;
             var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.StateChanged += state =>
+            {
+                if (state.Phase == DictationPhase.Ready) throw new InvalidOperationException("State observer failure.");
+            };
             session.DictationCompleted += _ => throw new InvalidOperationException("Observer failure.");
             session.DictationCompleted += _ => delivered = true;
+            session.AudioLevelChanged += _ => throw new InvalidOperationException("Meter failure.");
             session.AudioLevelChanged += level => { if (level == 0 && session.State.IsIdle) reset.TrySetResult(); };
             var operation = session.StartDictationAsync();
             await WaitForStateAsync(session, DictationPhase.Recording);
