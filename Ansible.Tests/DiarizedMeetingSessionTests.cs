@@ -195,6 +195,56 @@ public sealed class DiarizedMeetingSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task RepeatedTurnsKeepTheSavedSnapshotUntilTheTranscriptOrSpeakerEvidenceChanges()
+    {
+        var engine = new Engine([Nemotron, Diarizer]);
+        var capture = new CaptureFactory();
+        var observer = new FakeSpeakerObserver();
+        var writes = Channel.CreateUnbounded<MeetingDocument>();
+        await using var session = new MeetingSession(() => engine, capture, new(_directory), () => new(),
+            observerFactory: () => observer, writeMeeting: document =>
+            {
+                if (document.Turns.Count > 0) writes.Writer.TryWrite(document);
+                return Task.CompletedTask;
+            });
+        await session.StartAsync(new(42));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.Single(capture.Captures).Send(6 * 32000);
+        while (engine.ReadBytes < 6 * 32000) await Task.Delay(5, timeout.Token);
+
+        var first = new MeetingTurn("Speaker 0", 1, 2, "First")
+            { Source = MeetingAudioSource.Playback, TimingQuality = MeetingTimingQuality.Aligned };
+        var second = first with { Text = "Second", StartSeconds = 3, EndSeconds = 4 };
+        var update = new TranscriptUpdate("First Second", false) { SpeakerTurns = [first, second] };
+        engine.Report(update);
+        var saved = await writes.Reader.ReadAsync(timeout.Token);
+        for (var i = 0; i < 10; i++) engine.Report(update with { SpeakerTurns = [first with { }, second with { }] });
+        Assert.Same(saved, session.Document);
+
+        for (var secondIndex = 0; secondIndex <= 5; secondIndex++) observer.Report(secondIndex * 16000, "Alex");
+        engine.Report(update);
+        var named = await writes.Reader.ReadAsync(timeout.Token);
+        Assert.Equal("Alex", named.GetSpeakerName("Speaker 0"));
+        Assert.Same(saved.Turns, named.Turns);
+        engine.Report(update);
+        Assert.Same(named, session.Document);
+
+        await session.RenameSpeakerAsync("Speaker 0", "Manual");
+        var renamed = await writes.Reader.ReadAsync(timeout.Token);
+        Assert.Equal("Manual", renamed.GetSpeakerName("Speaker 0"));
+        observer.Report(16000, "Conflicting");
+        engine.Report(update);
+        var revoked = await writes.Reader.ReadAsync(timeout.Token);
+        Assert.Empty(revoked.AutoSpeakerNames);
+        Assert.Equal("Manual", revoked.GetSpeakerName("Speaker 0"));
+        engine.Report(update with { SpeakerTurns = [first with { StartSeconds = 0.75 }, second] });
+        var corrected = await writes.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(0.75, corrected.Turns[0].StartSeconds);
+        Assert.Same(revoked.SpeakerNames, corrected.SpeakerNames);
+        await session.EndAsync();
+    }
+
+    [Fact]
     public async Task NativeSpeakerCorrectionsKeepTimesAndUpdateAudioSource()
     {
         var engine = new Engine([Nemotron, Diarizer]);

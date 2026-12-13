@@ -489,6 +489,7 @@ public sealed class MeetingSession : IAsyncDisposable
 
     private void ReceiveUpdate(TranscriptUpdate update)
     {
+        bool documentChanged;
         lock (_updates)
         {
             lock (_gate)
@@ -499,13 +500,13 @@ public sealed class MeetingSession : IAsyncDisposable
                 if (_state.Phase == MeetingSessionPhase.Paused) { _pendingUpdate = update; return; }
                 _pendingUpdate = null;
             }
-            ApplyUpdate(update);
+            documentChanged = ApplyUpdate(update);
         }
         Publish();
-        QueueSave();
+        if (documentChanged) QueueSave();
     }
 
-    private void ApplyUpdate(TranscriptUpdate update)
+    private bool ApplyUpdate(TranscriptUpdate update)
     {
         var processed = update.ProcessedSamples ?? _reader!.ReadSamples;
         if (processed < 0 || processed > _reader!.ReadSamples)
@@ -522,11 +523,15 @@ public sealed class MeetingSession : IAsyncDisposable
         });
         lock (_gate)
         {
-            if (_discarding) return;
-            if (_state.Phase == MeetingSessionPhase.Paused) { _pendingUpdate = update; return; }
-            var document = _state.Document! with { Turns = turns, UpdatedAt = DateTimeOffset.UtcNow };
-            _state = _state with { Version = _state.Version + 1, Document = evidence.NameSpeakers(document),
+            if (_discarding) return false;
+            if (_state.Phase == MeetingSessionPhase.Paused) { _pendingUpdate = update; return false; }
+            var current = _state.Document!;
+            var refined = evidence.NameSpeakers(current.Turns.SequenceEqual(turns) ? current : current with { Turns = turns });
+            var changed = !ReferenceEquals(current, refined);
+            _state = _state with { Version = _state.Version + 1,
+                Document = changed ? refined with { UpdatedAt = DateTimeOffset.UtcNow } : current,
                 PendingSeconds = Math.Max(0, (_capturedSamples - _reader!.ReadSamples) / 16000.0) };
+            return changed;
         }
     }
 
