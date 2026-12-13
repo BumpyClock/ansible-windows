@@ -7,20 +7,6 @@ namespace Ansible.Tests;
 public sealed class MeetingCaptureTests
 {
     [Fact]
-    public void MixedAudioSaturatesAndPreservesSingleSource()
-    {
-        byte[] microphone = [0x30, 0x75, 0x00, 0x80, 0xD2, 0x04];
-        byte[] playback = [0x30, 0x75, 0x00, 0x80, 0, 0];
-        Assert.Equal(new byte[] { 0xFF, 0x7F, 0x00, 0x80, 0xD2, 0x04 }, MeetingPcmMixer.Mix(microphone, playback, out _, out _));
-    }
-
-    [Fact]
-    public void MissingAudioProducesSilence()
-    {
-        Assert.Equal(new byte[8], MeetingPcmMixer.Mix(new byte[8], new byte[8], out _, out _));
-    }
-
-    [Fact]
     public void OutputDevicesAreSummedWithSaturation()
     {
         var total = new byte[6];

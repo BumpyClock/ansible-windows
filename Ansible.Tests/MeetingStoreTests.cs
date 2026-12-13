@@ -94,6 +94,7 @@ public sealed class MeetingStoreTests : IDisposable
         Assert.Empty(loaded.AutoSpeakerNames);
         Assert.Equal("Alex", loaded.GetSpeakerName("speaker_0"));
         Assert.Equal("Saved speech", Assert.Single(loaded.Turns).Text);
+        Assert.Equal(MeetingAudioSource.Mixed, loaded.Turns[0].Source);
         await store.MarkInterruptedSessionsAsync();
         var recovered = await store.LoadAsync(Assert.Single((await store.ListAsync()).Summaries).Id);
         Assert.Equal(MeetingStatus.Interrupted, recovered.Status);

@@ -977,7 +977,6 @@ public sealed class MeetingSessionTests : IDisposable
         await using var session = new MeetingSession(() => engine, captures, new(_directory), () => new(),
             observerFactory: () => observer, alignerFactory: () => new TwoTurnAligner());
         await session.StartAsync(new(42));
-        captures.Captures[0].PlaybackRms = 0.2;
         captures.Captures[0].Send(9 * 32000);
         await WaitUntilAsync(() => engine.ReadBytes == 9 * 32000);
         for (var second = 0; second <= 8; second++) observer.Report(new(second * 16000, ["Alex"], null, MeetingSpeakerReadStatus.Readable));
@@ -1328,7 +1327,8 @@ public sealed class MeetingSessionTests : IDisposable
     private sealed class Engine : IMeetingRecognitionEngine
     {
         private IProgress<TranscriptUpdate>? _progress;
-        private string _text = "";
+        private readonly MeetingTranscript _playback = new();
+        private MeetingTurn[] _turns = [];
         private long _readBytes;
         public long ReadBytes => Interlocked.Read(ref _readBytes);
         public int StreamCalls { get; private set; }
@@ -1372,7 +1372,10 @@ public sealed class MeetingSessionTests : IDisposable
                 // Fail before invoking a blocking callback so the regression cannot deadlock the test runner.
                 if (RequireBackgroundFinalization && SynchronizationContext.Current is not null)
                     throw new InvalidOperationException("Final recognition callback ran on the UI context.");
-                progress.Report(new(_text, true));
+                progress.Report(new("", true)
+                {
+                    SpeakerTurns = _turns.Select(turn => turn with { IsProvisional = false }).ToArray()
+                });
             }
             catch (OperationCanceledException)
             {
@@ -1381,7 +1384,12 @@ public sealed class MeetingSessionTests : IDisposable
                 throw;
             }
         }
-        public void Report(string text) { _text = text; _progress!.Report(new(text, false)); }
+        public void Report(string text)
+        {
+            _turns = _playback.Update(text, ReadBytes / 32000d)
+                .Select(turn => turn with { Source = MeetingAudioSource.Playback }).ToArray();
+            _progress!.Report(new(text, false) { SpeakerTurns = _turns });
+        }
         public ValueTask DisposeAsync() { DisposalContext = SynchronizationContext.Current; Disposed = true; return ValueTask.CompletedTask; }
     }
 

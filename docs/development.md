@@ -692,9 +692,16 @@ they do not block healthy history or capture. The Meetings recovery action
 exports the original bytes, flushes and completes the destination file, then
 removes the app copy. Cancellation or export failure preserves the source.
 
-`IMeetingCaptureFactory.StartAsync` returns one `IMeetingCapture` combining
-`IAudioCapture`, `IMeetingAudioSourceMetadata`, and `IMeetingCaptureDiagnostics`.
-`MeetingSession` does not probe optional capture capabilities at runtime.
+`IMeetingCaptureFactory.StartAsync` returns one `IMeetingCapture` with
+`IMeetingAudioSourceMetadata` and `IMeetingCaptureDiagnostics`. Its packets
+keep microphone and playback PCM separate. The worker measures each channel
+directly for activity and health. Dictation owns its own waveform meter.
+Each meeting recognition update supplies cumulative `SpeakerTurns` with an
+explicit microphone or playback source. Silence uses an empty list. VibeVoice
+converts its display output to turns inside the native adapter. Older saved
+meetings can still contain `Mixed` turns. Only eligible playback chunks trigger
+a copy from the 30-second alignment buffer.
+
 Positions are capture-relative 16 kHz samples, with zero at the capture
 origin, a clock reading taken just before the microphone starts.
 Each capture after resume restarts at zero; the consumer owns meeting offsets.

@@ -198,13 +198,11 @@ public sealed class DiarizedMeetingSessionTests : IDisposable
     public async Task NativeSpeakerCorrectionsKeepTimesAndUpdateAudioSource()
     {
         var engine = new Engine([Nemotron, Diarizer]);
-        var input = Channel.CreateUnbounded<MeetingAudioPacket>();
-        var capture = new CaptureFactory { Create = () => new(input) };
+        var capture = new CaptureFactory();
         var store = new MeetingStore(_directory);
         await using var session = Create(engine, capture);
         await session.StartAsync(Request);
-        Assert.Single(capture.Captures).ReportActivity(new(0, 16000, 0, 0.2));
-        await input.Writer.WriteAsync(new(new byte[32000], new byte[32000]));
+        Assert.Single(capture.Captures).Send(32000);
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
             while (engine.ReadBytes < 32000) await Task.Delay(5, timeout.Token);
         engine.Report(new("Display text is not a speaker protocol.", false, "Hello")
@@ -229,6 +227,27 @@ public sealed class DiarizedMeetingSessionTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMeetingRequiresExplicitSourceTurnsEvenForSilence(bool final)
+    {
+        var engine = new Engine([Nemotron, Diarizer]);
+        await using var session = Create(engine, new());
+        await session.StartAsync(Request);
+
+        Assert.Throws<InvalidDataException>(() => engine.Report(new("", final, "")));
+        Assert.Throws<InvalidDataException>(() => engine.Report(new("Speaker 0: Hello", final, "Hello")));
+        Assert.Throws<InvalidDataException>(() => engine.Report(new("Hello", final, "Hello")
+        {
+            SpeakerTurns = [new("Speaker 0", 0, 0, "Hello") { Source = MeetingAudioSource.Mixed }]
+        }));
+        engine.Report(new("Speaker 0: Display only", final, "") { SpeakerTurns = [] });
+        await session.EndAsync();
+        Assert.Empty(session.Document!.Turns);
+        Assert.Equal(MeetingSessionPhase.Completed, session.State.Phase);
+    }
+
+    [Theory]
     [InlineData(0, 1, false)]
     [InlineData(0, 0, true)]
     [InlineData(0.8, 0.2, false)]
@@ -241,7 +260,8 @@ public sealed class DiarizedMeetingSessionTests : IDisposable
         Assert.Throws<InvalidDataException>(() => engine.Report(new("Hello", final, "Hello")
         {
             ProcessedSamples = 0,
-            SpeakerTurns = [new("Speaker 0", start, end, "Hello", final) { TimingQuality = MeetingTimingQuality.Aligned }]
+            SpeakerTurns = [new("Speaker 0", start, end, "Hello", final)
+                { TimingQuality = MeetingTimingQuality.Aligned, Source = MeetingAudioSource.Playback }]
         }));
         Assert.Null(session.Document!.Turns.SingleOrDefault());
         await session.EndAsync();
@@ -286,7 +306,7 @@ public sealed class DiarizedMeetingSessionTests : IDisposable
             progress.Report(_last with
             {
                 IsFinal = true,
-                SpeakerTurns = _last.SpeakerTurns?.Select(turn => turn with { IsProvisional = false }).ToArray()
+                SpeakerTurns = _last.SpeakerTurns!.Select(turn => turn with { IsProvisional = false }).ToArray()
             });
         }
         public void Report(TranscriptUpdate update)

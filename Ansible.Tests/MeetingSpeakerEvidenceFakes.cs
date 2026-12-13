@@ -4,16 +4,6 @@ namespace Ansible.Tests;
 
 internal sealed record EvidenceReport(MeetingDiagnosticKind Kind, bool Available, Exception? Error = null);
 
-internal sealed class EvidenceSource : IMeetingAudioSourceMetadata
-{
-    private Action<MeetingAudioActivity>? _activity;
-    public long Clock { get; set; }
-    public long ClockSamplePosition => Clock;
-    public int Subscribers => _activity?.GetInvocationList().Length ?? 0;
-    public event Action<MeetingAudioActivity>? Activity { add => _activity += value; remove => _activity -= value; }
-    public void Raise(MeetingAudioActivity activity) => _activity?.Invoke(activity);
-}
-
 internal sealed class FakeSpeakerObserver : IMeetingSpeakerObserver
 {
     private Action<MeetingSpeakerObservation>? _report;

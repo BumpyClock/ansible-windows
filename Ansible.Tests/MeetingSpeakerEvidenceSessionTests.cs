@@ -11,7 +11,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     [Fact]
     public async Task TeamsTitleImportPreservesUserTitleAndDoesNotRenameFinishedMeetings()
     {
-        await using var session = Create(new Engine(), CreateCaptures());
+        await using var session = Create(new Engine(), new());
         await session.StartAsync(new());
         await session.AdoptTeamsTitleAsync("Design review");
         Assert.Equal("Design review", session.Document!.Title);
@@ -28,7 +28,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     public async Task ConfirmedTeamsCallEndDrainsSpeechAndCompletesTheNormalMeetingLifecycle()
     {
         var engine = new Engine();
-        var captures = CreateCaptures();
+        var captures = new FakeMeetingCaptureFactory();
         await using var session = Create(engine, captures);
         await session.StartAsync(new());
         await SendAsync(captures.Captures[0], engine, 2, 2);
@@ -56,7 +56,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     public async Task TimingRefinementUsesStreamCoordinatesAfterAudioRingRollsOver()
     {
         var engine = new Engine();
-        var captures = CreateCaptures();
+        var captures = new FakeMeetingCaptureFactory();
         var aligner = new FakeWordAligner
         {
             Align = turns => turns.Select(turn => turn with
@@ -69,12 +69,15 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
         await using var session = Create(engine, captures, aligner: aligner);
         await session.StartAsync(new());
         await SendAsync(captures.Captures[0], engine, 20, 20);
-        engine.Report("Speaker 0: First");
+        var first = Turn(0, 20, "First") with { TimingQuality = MeetingTimingQuality.Chunk };
+        var recent = Turn(20, 25, "Recent") with { SpeakerId = "Speaker 1", TimingQuality = MeetingTimingQuality.Chunk };
+        var pending = Turn(25, 45, "Pending") with { SpeakerId = "Speaker 2", TimingQuality = MeetingTimingQuality.Chunk };
+        engine.ReportTimed([first with { IsProvisional = true }]);
         await SendAsync(captures.Captures[0], engine, 5, 25);
-        engine.Report("Speaker 0: First Speaker 1: Recent");
+        engine.ReportTimed([first, recent with { IsProvisional = true }]);
         Assert.Equal(1, session.Document!.Turns[0].StartSeconds);
         await SendAsync(captures.Captures[0], engine, 20, 45);
-        engine.Report("Speaker 0: First Speaker 1: Recent Speaker 2: Pending");
+        engine.ReportTimed([first, recent, pending with { IsProvisional = true }]);
 
         var candidate = Assert.Single(aligner.Inputs[1]);
         Assert.Equal("Recent", candidate.Text);
@@ -93,7 +96,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     public async Task TimedPlaybackChunksRefineWithoutUsingPlaybackAudioForMicrophoneTurns()
     {
         var engine = new Engine();
-        var captures = CreateCaptures();
+        var captures = new FakeMeetingCaptureFactory();
         var aligner = new FakeWordAligner
         {
             Align = turns => turns.Select(turn => turn with
@@ -107,7 +110,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
         await session.StartAsync(new());
         await SendAsync(captures.Captures[0], engine, 2, 2);
 
-        engine.ReportTimedSources([
+        engine.ReportTimed([
             new("Speaker 1", 0, 2, "Remote speech") { TimingQuality = MeetingTimingQuality.Chunk, Source = MeetingAudioSource.Playback },
             new("You", 0, 2, "Local speech") { TimingQuality = MeetingTimingQuality.Chunk, Source = MeetingAudioSource.Microphone }
         ]);
@@ -125,7 +128,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     public async Task PauseResumeJoinsObserverAndRebasesItsClockOnTheNewCapture()
     {
         var engine = new Engine();
-        var captures = CreateCaptures();
+        var captures = new FakeMeetingCaptureFactory();
         var observer = new FakeSpeakerObserver();
         var observerCreations = 0;
         await using var session = Create(engine, captures, observerFactory: () => { observerCreations++; return observer; });
@@ -152,7 +155,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     public async Task StopBracketsConflictingTailEvidenceBeforeFinalSpeakerRefinement()
     {
         var engine = new Engine();
-        var captures = CreateCaptures();
+        var captures = new FakeMeetingCaptureFactory();
         var observer = new FakeSpeakerObserver();
         await using var session = Create(engine, captures, observerFactory: () => observer);
         await session.StartAsync(new(42));
@@ -182,7 +185,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     public async Task ObserverStopFailureDoesNotBlockPauseReleaseOrResume()
     {
         var engine = new Engine();
-        var captures = CreateCaptures();
+        var captures = new FakeMeetingCaptureFactory();
         var observer = new FakeSpeakerObserver { StopFailure = new InvalidOperationException("worker faulted") };
         await using var session = Create(engine, captures, observerFactory: () => observer);
         await session.StartAsync(new(42)).WaitAsync(TimeSpan.FromSeconds(5));
@@ -205,7 +208,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     public async Task ObserverFailureAtResumeFailsTheMeetingAndReleasesTheNewCapture()
     {
         var engine = new Engine();
-        var captures = CreateCaptures();
+        var captures = new FakeMeetingCaptureFactory();
         var observer = new FakeSpeakerObserver();
         var releases = 0;
         await using var session = Create(engine, captures, observerFactory: () => observer,
@@ -237,7 +240,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
             Create = () =>
             {
                 if (++creates == 2) throw new IOException("endpoint busy");
-                return new() { PlaybackRms = 0.2 };
+                return new();
             }
         };
         var releases = 0;
@@ -268,7 +271,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
         };
         await using var log = new LocalDiagnosticLog(_directory);
         log.SetEnabled(true);
-        await using var session = Create(new Engine(), CreateCaptures(), observerFactory: () => observer, diagnostics: log);
+        await using var session = Create(new Engine(), new(), observerFactory: () => observer, diagnostics: log);
         await session.StartAsync(new(42)).WaitAsync(TimeSpan.FromSeconds(5));
         await session.PauseAsync().WaitAsync(TimeSpan.FromSeconds(5));
         await session.ResumeAsync().WaitAsync(TimeSpan.FromSeconds(5));
@@ -296,9 +299,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     }
 
     private static MeetingTurn Turn(double start, double end, string text) =>
-        new("Speaker 0", start, end, text, false) { TimingQuality = MeetingTimingQuality.Aligned };
-
-    private static FakeMeetingCaptureFactory CreateCaptures() => new() { Create = () => new() { PlaybackRms = 0.2 } };
+        new("Speaker 0", start, end, text) { TimingQuality = MeetingTimingQuality.Aligned, Source = MeetingAudioSource.Playback };
 
     private static MeetingSession Create(Engine engine, FakeMeetingCaptureFactory captures,
         Func<FakeSpeakerObserver>? observerFactory = null, FakeWordAligner? aligner = null,
@@ -317,7 +318,7 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
     private sealed class Engine : IMeetingRecognitionEngine
     {
         private IProgress<TranscriptUpdate>? _progress;
-        private TranscriptUpdate _last = new("", false);
+        private IReadOnlyList<MeetingTurn> _turns = [];
         private long _samples;
         public long Samples => Interlocked.Read(ref _samples);
         public Task<IReadOnlyList<AudioModel>> ConnectAsync(CancellationToken cancellationToken) =>
@@ -329,15 +330,16 @@ public sealed class MeetingSpeakerEvidenceSessionTests : IDisposable
             _progress = progress;
             onReady?.Invoke();
             await foreach (var packet in audio.ReadAllAsync(token)) Interlocked.Add(ref _samples, packet.Samples);
-            progress.Report(_last with { IsFinal = true });
+            progress.Report(new("", true)
+            {
+                SpeakerTurns = _turns.Select(turn => turn with { IsProvisional = false }).ToArray()
+            });
         }
-        public void Report(string text) => Publish(new(text, false));
-        public void ReportTimed(IReadOnlyList<MeetingTurn> turns) => Publish(new("", false)
+        public void ReportTimed(IReadOnlyList<MeetingTurn> turns)
         {
-            SpeakerTurns = turns.Select(turn => turn with { Source = MeetingAudioSource.Playback }).ToArray()
-        });
-        public void ReportTimedSources(IReadOnlyList<MeetingTurn> turns) => Publish(new("", false) { SpeakerTurns = turns });
-        private void Publish(TranscriptUpdate update) { _last = update; _progress!.Report(update); }
+            _turns = turns;
+            _progress!.Report(new("", false) { SpeakerTurns = turns });
+        }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

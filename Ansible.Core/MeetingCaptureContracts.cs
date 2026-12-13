@@ -57,7 +57,6 @@ public interface IMeetingCapture : IAsyncDisposable, IMeetingAudioSourceMetadata
     ChannelReader<MeetingAudioPacket> Audio { get; }
     double CapturedSeconds { get; }
     bool IsReleased { get; }
-    event Action<double>? LevelChanged;
     Task StopAsync();
 }
 

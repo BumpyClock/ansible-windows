@@ -43,24 +43,42 @@ public sealed class MeetingCaptureWorkerTests
         Assert.Equal((true, false), Assert.Single(terminal));
     }
 
-    [Fact]
-    public async Task MicrophoneAndPlaybackRemainSeparateInCapturedPackets()
+    [Theory]
+    [InlineData(MicrophoneValue, OutputValue, 0, OutputValue)]
+    [InlineData(0, 0, 0, 0)]
+    [InlineData(short.MinValue, short.MaxValue, 0, short.MaxValue)]
+    [InlineData(16384, -16384, 0, -16384)]
+    [InlineData(2048, 10000, -10000, 0)]
+    [InlineData(2048, 20000, 20000, short.MaxValue)]
+    [InlineData(2048, -20000, -20000, short.MinValue)]
+    public async Task PacketsAndLevelsKeepTheMicrophoneAndSaturatedOutputSumSeparate(
+        short microphone, short speakers, short headset, short playback)
     {
-        var devices = new FakeDevices();
-        devices.AddOutput("speakers");
-        var capture = await StartAsync(devices);
+        var devices = new FakeDevices(microphone);
+        devices.AddOutput("speakers", speakers);
+        if (headset != 0) devices.AddOutput("headset", headset);
+        await using var capture = await StartAsync(devices);
         var probe = new CaptureProbe(capture);
 
         await AdvanceAsync(devices, capture, probe, TimeSpan.FromSeconds(1));
         await capture.StopAsync().WaitAsync(WaitLimit);
 
+        var microphoneRms = Math.Abs(microphone / 32768d);
+        var playbackRms = Math.Abs(playback / 32768d);
+        Assert.Equal(16000, probe.Emitted);
+        Assert.All(probe.Activity, frame =>
+        {
+            Assert.Equal(microphoneRms, frame.MicrophoneRms);
+            Assert.Equal(playbackRms, frame.PlaybackRms);
+        });
+        Assert.Equal(microphoneRms, capture.Health!.Microphone.WindowMixedRms);
+        Assert.Equal(playbackRms, capture.Health.Playback.WindowMixedRms);
         var packets = await ReadPacketsAsync(capture);
-        Assert.NotEmpty(packets);
+        Assert.Equal(16000, packets.Sum(packet => packet.Samples));
         Assert.All(packets, packet =>
         {
-            Assert.Equal(packet.Microphone.Length, packet.Playback.Length);
-            Assert.All(ReadPcm16(packet.Microphone), sample => Assert.Equal(MicrophoneValue, sample));
-            Assert.All(ReadPcm16(packet.Playback), sample => Assert.Equal(OutputValue, sample));
+            Assert.All(ReadPcm16(packet.Microphone), sample => Assert.Equal(microphone, sample));
+            Assert.All(ReadPcm16(packet.Playback), sample => Assert.Equal(playback, sample));
         });
     }
 
@@ -454,19 +472,28 @@ public sealed class MeetingCaptureWorkerTests
     [Fact]
     public async Task ScannerPreparedButUnadoptedOutputIsReleasedAfterScannerJoins()
     {
-        var devices = new FakeDevices();
+        using var readGate = new ManualResetEventSlim();
+        using var openGate = new ManualResetEventSlim();
+        var devices = new FakeDevices { OpenLoopbackGate = openGate };
+        devices.Microphone.ReadGate = readGate;
         await using var capture = await StartAsync(devices, TimeSpan.FromMilliseconds(20));
-        using var gate = new ManualResetEventSlim();
-        devices.OpenLoopbackGate = gate;
         var output = devices.AddOutput("late");
-        await devices.OpenLoopbackEntered.Task.WaitAsync(WaitLimit);
-        var stop = capture.StopAsync();
+        Task stop;
         try
         {
+            await WaitUntilAsync(() => devices.Microphone.ReadThreads.Length > 0);
+            await devices.OpenLoopbackEntered.Task.WaitAsync(WaitLimit);
+            stop = capture.StopAsync();
             Assert.False(stop.IsCompleted);
             Assert.Equal(0, output.Disposals);
+            openGate.Set();
+            await WaitUntilAsync(() => devices.Events.SkipWhile(e => e.Event != "late.open").Any(e => e.Event == "catalog.ids"));
         }
-        finally { gate.Set(); }
+        finally
+        {
+            openGate.Set();
+            readGate.Set();
+        }
         await stop.WaitAsync(WaitLimit);
 
         Assert.False(output.IsStarted);
@@ -673,6 +700,7 @@ public sealed class MeetingCaptureWorkerTests
             Interlocked.Add(ref _emitted, activity.Samples);
         };
         public long Emitted => Interlocked.Read(ref _emitted);
+        public IEnumerable<MeetingAudioActivity> Activity => _activity;
         public void AssertContiguous()
         {
             var next = 0L;
@@ -727,7 +755,7 @@ public sealed class MeetingCaptureWorkerTests
         private readonly ConcurrentQueue<(string Event, int Thread)> _events = new();
         private int _catalogAttempts;
 
-        public FakeDevices() => Microphone = new(this, "microphone", MicrophoneValue);
+        public FakeDevices(short microphone = MicrophoneValue) => Microphone = new(this, "microphone", microphone);
 
         public ManualClock Clock { get; } = new();
         public FakeSource Microphone { get; }
@@ -735,11 +763,11 @@ public sealed class MeetingCaptureWorkerTests
         public Func<int, Exception?>? CatalogError { get; init; }
         public ManualResetEventSlim? OpenMicrophoneGate { get; init; }
         public TaskCompletionSource OpenMicrophoneEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public ManualResetEventSlim? OpenLoopbackGate { get; set; }
+        public ManualResetEventSlim? OpenLoopbackGate { get; init; }
         public TaskCompletionSource OpenLoopbackEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public IReadOnlyList<(string Event, int Thread)> Events => [.. _events];
 
-        public FakeSource AddOutput(string id) => _outputs.GetOrAdd(id, name => new(this, name, OutputValue));
+        public FakeSource AddOutput(string id, short value = OutputValue) => _outputs.GetOrAdd(id, name => new(this, name, value));
         public void RemoveOutput(string id) => _outputs.TryRemove(id, out _);
         public bool SourcesObserved(long now) => _outputs.Values.Append(Microphone).All(source => source.HasObserved(now));
         public void Record(string name) => _events.Enqueue((name, Environment.CurrentManagedThreadId));
@@ -811,6 +839,7 @@ public sealed class MeetingCaptureWorkerTests
         public Exception? StartError { get; set; }
         public Exception? StopError { get; set; }
         public Exception? DisposeError { get; set; }
+        public ManualResetEventSlim? ReadGate { get; set; }
         public Action? OnStop { get; set; }
         public Func<long, uint>? Flags { get; set; }
         public Func<long, ulong?>? Timestamp { get; set; }
@@ -847,6 +876,7 @@ public sealed class MeetingCaptureWorkerTests
         {
             ObjectDisposedException.ThrowIf(Disposals > 0, this);
             _readThreads.TryAdd(Environment.CurrentManagedThreadId, 0);
+            if (ReadGate is { } gate && !gate.Wait(WaitLimit)) throw new TimeoutException("Audio read gate timed out.");
             if (ReadError is { } error) throw error;
             var start = Interlocked.Read(ref _startClock);
             if (start < 0) return null;

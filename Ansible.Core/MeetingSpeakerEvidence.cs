@@ -1,14 +1,5 @@
 namespace Ansible.Core;
 
-/// <summary>
-/// Owns one meeting run's audio, source activity, speaker observations, alignment, and naming evidence.
-/// Positions are meeting stream samples.
-/// </summary>
-/// <remarks>
-/// The session serializes capture attachment and detachment. <see cref="RefineChunkTurns"/> blocks on optional
-/// alignment under the session's update lock. Observer and capture callbacks arrive on their own threads.
-/// After disposal starts, refinement keeps chunk timing instead of creating another aligner, and attachment throws.
-/// </remarks>
 internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
 {
     private readonly Func<IMeetingSpeakerObserver>? _observerFactory;
@@ -26,7 +17,7 @@ internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
     private bool _alignmentAvailabilityReported;
     private volatile bool _disposed;
 
-    private sealed record Attachment(IMeetingAudioSourceMetadata Source, Action<MeetingAudioActivity> Activity, long Origin)
+    private sealed record Attachment(IMeetingAudioSourceMetadata Source, long Origin)
     {
         public long Position => Origin + Source.ClockSamplePosition;
     }
@@ -58,11 +49,7 @@ internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(originSample);
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_attachment is not null) throw new InvalidOperationException("Detach the previous meeting capture first.");
-        Action<MeetingAudioActivity> activity = value =>
-            _timeline.Observe(value with { StartSample = originSample + value.StartSample });
-        var attachment = new Attachment(capture, activity, originSample);
-        capture.Activity += activity;
-        _attachment = attachment;
+        var attachment = _attachment = new Attachment(capture, originSample);
         if (_observerFactory is null || _processId is not > 0)
         {
             _report(MeetingDiagnosticKind.NamingAvailability, false, null);
@@ -82,7 +69,6 @@ internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
         }
     }
 
-    /// <summary>Stops observation, drains with activity subscribed, then detaches. A failed drain permits retry.</summary>
     public async Task DetachAsync(Func<Task> drainCapture)
     {
         ArgumentNullException.ThrowIfNull(drainCapture);
@@ -101,24 +87,22 @@ internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
             _matcher.Observe(new(attachment.Position, [], null, MeetingSpeakerReadStatus.Unavailable));
         }
         await drainCapture();
-        ReleaseActivity();
-    }
-
-    /// <summary>Preserves unchanged turns, aligns chunk timing, then tags audio sources.</summary>
-    public void RefineChunkTurns(MeetingTurn[] turns, IReadOnlyList<MeetingTurn> previous, long processedSamples)
-    {
-        for (var index = 0; index < turns.Length; index++)
-        {
-            var old = index < previous.Count ? previous[index] : null;
-            if (old?.SpeakerId == turns[index].SpeakerId && old.Text == turns[index].Text)
-                turns[index] = old with { IsProvisional = turns[index].IsProvisional };
-        }
-        AlignTiming(turns, processedSamples);
-        TagSources(turns, previous);
+        _attachment = null;
     }
 
     /// <summary>Refines only remote playback chunks. Microphone timing never consumes the playback audio ring.</summary>
     public void RefinePlaybackChunkTurns(MeetingTurn[] turns, IReadOnlyList<MeetingTurn> previous, long processedSamples)
+    {
+        if (!Array.Exists(turns, IsPlaybackChunk)) return;
+        if (previous.Any(turn => turn.Source == MeetingAudioSource.Playback && turn.TimingQuality == MeetingTimingQuality.Aligned))
+            ReuseAlignedTiming(turns, previous);
+        AlignTiming(turns, processedSamples);
+    }
+
+    private static bool IsPlaybackChunk(MeetingTurn turn) =>
+        turn.Source == MeetingAudioSource.Playback && turn.TimingQuality == MeetingTimingQuality.Chunk;
+
+    private static void ReuseAlignedTiming(MeetingTurn[] turns, IReadOnlyList<MeetingTurn> previous)
     {
         var priorPlayback = previous.Where(turn => turn.Source == MeetingAudioSource.Playback)
             .ToLookup(turn => (turn.SpeakerId, turn.Text));
@@ -126,32 +110,34 @@ internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
             .ToLookup(turn => (turn.SpeakerId, turn.Text));
         for (var index = 0; index < turns.Length; index++)
         {
-            if (turns[index].Source != MeetingAudioSource.Playback || turns[index].TimingQuality != MeetingTimingQuality.Chunk) continue;
-            var key = (turns[index].SpeakerId, turns[index].Text);
+            var turn = turns[index];
+            if (!IsPlaybackChunk(turn)) continue;
+            var key = (turn.SpeakerId, turn.Text);
             var matches = priorPlayback[key];
-            if (matches.Count() == 1 && currentPlayback[key].Count() == 1)
-            {
-                var old = matches.First();
-                turns[index] = old with { IsProvisional = turns[index].IsProvisional };
-            }
+            if (matches.Count() != 1 || currentPlayback[key].Count() != 1) continue;
+            var old = matches.First();
+            if (old.TimingQuality == MeetingTimingQuality.Aligned)
+                turns[index] = old.IsProvisional == turn.IsProvisional ? old : old with { IsProvisional = turn.IsProvisional };
         }
-        AlignTiming(turns, processedSamples, MeetingAudioSource.Playback, chunksOnly: true);
     }
 
     public MeetingDocument NameSpeakers(MeetingDocument document) => _matcher.Refine(document);
 
-    private void AlignTiming(MeetingTurn[] turns, long processedSamples, MeetingAudioSource? source = null, bool chunksOnly = false)
+    private void AlignTiming(MeetingTurn[] turns, long processedSamples)
     {
         if (_disposed || _alignerFactory is null || _alignmentUnavailable) return;
-        var clip = _timeline.Clip(processedSamples);
+        double latestChunkStart = -1;
+        foreach (var turn in turns)
+            if (IsPlaybackChunk(turn) && !turn.IsProvisional)
+                latestChunkStart = Math.Max(latestChunkStart, turn.StartSeconds);
+        if (latestChunkStart < 0) return;
+        var clip = _timeline.Clip(processedSamples, latestChunkStart);
         if (clip is null) return;
         var origin = clip.Value.StartSample / 16000.0;
         var indices = Enumerable.Range(0, turns.Length).Where(index =>
-            (source is null || turns[index].Source == source) &&
-            (!chunksOnly || turns[index].TimingQuality is MeetingTimingQuality.Chunk or MeetingTimingQuality.Aligned) &&
-            !turns[index].IsProvisional && (turns[index].TimingQuality == MeetingTimingQuality.Aligned
-                ? turns[index].EndSeconds > origin : turns[index].StartSeconds >= origin)).ToArray();
-        if (!indices.Any(index => turns[index].TimingQuality != MeetingTimingQuality.Aligned)) return;
+            turns[index].Source == MeetingAudioSource.Playback && !turns[index].IsProvisional &&
+            (turns[index].TimingQuality == MeetingTimingQuality.Aligned && turns[index].EndSeconds > origin ||
+             turns[index].TimingQuality == MeetingTimingQuality.Chunk && turns[index].StartSeconds >= origin)).ToArray();
         try
         {
             IMeetingWordAligner aligner;
@@ -181,10 +167,12 @@ internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
                     !double.IsFinite(turn.StartSeconds) || !double.IsFinite(turn.EndSeconds) ||
                     turn.StartSeconds < 0 || turn.EndSeconds < turn.StartSeconds || turn.EndSeconds > clipSeconds)
                     throw new InvalidDataException("Optional timing refinement returned invalid turns.");
-                replacements[index] = turns[indices[index]].TimingQuality != MeetingTimingQuality.Aligned &&
+                var original = turns[indices[index]];
+                replacements[index] = original.TimingQuality != MeetingTimingQuality.Aligned &&
                     turn.TimingQuality == MeetingTimingQuality.Aligned
-                    ? turn with { StartSeconds = turn.StartSeconds + origin, EndSeconds = turn.EndSeconds + origin }
-                    : turns[indices[index]];
+                    ? original with { StartSeconds = turn.StartSeconds + origin, EndSeconds = turn.EndSeconds + origin,
+                        TimingQuality = MeetingTimingQuality.Aligned }
+                    : original;
             }
             for (var index = 0; index < indices.Length; index++) turns[indices[index]] = replacements[index];
         }
@@ -199,19 +187,6 @@ internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
         }
     }
 
-    private void TagSources(MeetingTurn[] turns, IReadOnlyList<MeetingTurn> previous)
-    {
-        for (var index = 0; index < turns.Length; index++)
-        {
-            var turn = turns[index];
-            if (turn.TimingQuality != MeetingTimingQuality.Aligned || turn.Source != MeetingAudioSource.Mixed) continue;
-            var old = index < previous.Count ? previous[index] : null;
-            var unchangedBounds = old?.TimingQuality == MeetingTimingQuality.Aligned &&
-                old.StartSeconds == turn.StartSeconds && old.EndSeconds == turn.EndSeconds;
-            turns[index] = turn with { Source = unchangedBounds ? old!.Source : _timeline.Source(turn.StartSeconds, turn.EndSeconds) };
-        }
-    }
-
     public async ValueTask DisposeAsync()
     {
         IMeetingWordAligner? aligner;
@@ -220,7 +195,7 @@ internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
             _disposed = true;
             aligner = _aligner;
         }
-        ReleaseActivity();
+        _attachment = null;
         if (aligner is not null)
         {
             await Task.Run(async () => await aligner.DisposeAsync());
@@ -236,11 +211,5 @@ internal sealed class MeetingSpeakerEvidence : IAsyncDisposable
             }
             _observer = null;
         }
-    }
-
-    private void ReleaseActivity()
-    {
-        if (_attachment is { } attachment) attachment.Source.Activity -= attachment.Activity;
-        _attachment = null;
     }
 }

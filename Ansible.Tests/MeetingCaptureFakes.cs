@@ -54,8 +54,6 @@ internal sealed class FakeMeetingCapture(Channel<MeetingAudioPacket> audio) : IM
         get { lock (_lifecycle) return _blockRelease; }
         set { lock (_lifecycle) _blockRelease = value; }
     }
-    public double MicrophoneRms { get; set; }
-    public double PlaybackRms { get; set; }
     public MeetingCaptureHealth? Health { get; private set; }
     public TaskCompletionSource? StopBarrier { get; set; }
     public TaskCompletionSource StopEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -67,7 +65,6 @@ internal sealed class FakeMeetingCapture(Channel<MeetingAudioPacket> audio) : IM
 
     public event Action<MeetingAudioActivity>? Activity;
     public event Action<MeetingCaptureHealth>? HealthChanged;
-    public event Action<double>? LevelChanged { add { } remove { } }
 
     public void Send(int bytes) => Send(new byte[bytes]);
 
@@ -77,12 +74,10 @@ internal sealed class FakeMeetingCapture(Channel<MeetingAudioPacket> audio) : IM
     {
         var samples = packet.Samples;
         var start = Interlocked.Read(ref _emittedSamples);
-        Activity?.Invoke(new(start, samples, MicrophoneRms, PlaybackRms));
+        Activity?.Invoke(new(start, samples, AudioMeter.Pcm16Level(packet.Microphone), AudioMeter.Pcm16Level(packet.Playback)));
         Interlocked.Add(ref _emittedSamples, samples);
         if (!audio.Writer.TryWrite(packet)) throw new InvalidOperationException("The fake capture audio channel is full or complete.");
     }
-
-    public void ReportActivity(MeetingAudioActivity activity) => Activity?.Invoke(activity);
 
     public void ReportHealth(MeetingCaptureHealth health)
     {
