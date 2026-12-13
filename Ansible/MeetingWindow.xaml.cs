@@ -48,10 +48,10 @@ public sealed partial class MeetingWindow : Window
     private bool? _capturePrivacy;
     private MeetingDetectionCandidate? _selectedDetectedMeeting;
     private bool _refreshingProcesses;
+    private bool _reservationActive;
     private ThemeSettings? _themeSettings;
-    internal MeetingDetectionCandidate? SelectedMeetingIdentity =>
-        (ProcessChoice.SelectedItem as ComboBoxItem)?.Tag is MeetingProcessChoice { IsTeams: true } choice
-            ? new MeetingDetectionCandidate(choice.Id, choice.StartedUtc) : null;
+    internal event Action? ActiveMeetingChanged;
+    internal MeetingDetectionCandidate? SelectedMeetingIdentity { get; private set; }
 
     internal bool SelectDetectedMeeting(MeetingDetectionCandidate candidate)
     {
@@ -181,7 +181,13 @@ public sealed partial class MeetingWindow : Window
         _document = state.Document;
         if (state.Phase is not (MeetingSessionPhase.Starting or MeetingSessionPhase.Recording or MeetingSessionPhase.Paused))
             _contextStop?.Cancel();
-        var active = _session.IsActive || state.Phase is MeetingSessionPhase.Starting or MeetingSessionPhase.Recording or MeetingSessionPhase.Paused or MeetingSessionPhase.Finishing or MeetingSessionPhase.Refining;
+        var reserved = _session.IsActive;
+        if (_reservationActive != reserved)
+        {
+            _reservationActive = reserved;
+            ActiveMeetingChanged?.Invoke();
+        }
+        var active = reserved || state.Phase is MeetingSessionPhase.Starting or MeetingSessionPhase.Recording or MeetingSessionPhase.Paused or MeetingSessionPhase.Finishing or MeetingSessionPhase.Refining;
         var preparing = state.Phase == MeetingSessionPhase.Starting;
         var finishing = state.Phase is MeetingSessionPhase.Finishing or MeetingSessionPhase.Refining;
         var retryStart = state.Phase == MeetingSessionPhase.Failed && !active && _document?.Turns.Count == 0;
@@ -761,14 +767,21 @@ public sealed partial class MeetingWindow : Window
 
     private void MeetingProcessChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (!_refreshingProcesses && _selectedDetectedMeeting != SelectedMeetingIdentity) _selectedDetectedMeeting = null;
-        UpdateNamingHelp();
+        if (_refreshingProcesses) return;
+        UpdateProcessSelection();
     }
-    private void UpdateNamingHelp()
+    private void UpdateProcessSelection()
     {
+        var selected = (ProcessChoice.SelectedItem as ComboBoxItem)?.Tag is MeetingProcessChoice { IsTeams: true } choice
+            ? new MeetingDetectionCandidate(choice.Id, choice.StartedUtc) : null;
+        if (_selectedDetectedMeeting != selected) _selectedDetectedMeeting = null;
+        if (SelectedMeetingIdentity != selected)
+        {
+            SelectedMeetingIdentity = selected;
+            if (_reservationActive) ActiveMeetingChanged?.Invoke();
+        }
         if (NamingHelpText is null) return;
-        var teams = (ProcessChoice.SelectedItem as ComboBoxItem)?.Tag is MeetingProcessChoice { IsTeams: true };
-        NamingHelpText.Text = teams
+        NamingHelpText.Text = selected is not null
             ? "Uses the call's title, names speakers when it can match them, and ends when the call ends."
             : "Choose a Teams call to use its title and speaker names and to end with the call. Otherwise, select End meeting when you're done.";
     }
@@ -805,8 +818,7 @@ public sealed partial class MeetingWindow : Window
         if (ProcessChoice.SelectedItem is null)
             ProcessChoice.SelectedIndex = choices.Any(p => p.IsTeams) ? 1 : 0;
         _refreshingProcesses = false;
-        if (_selectedDetectedMeeting != SelectedMeetingIdentity) _selectedDetectedMeeting = null;
-        UpdateNamingHelp();
+        UpdateProcessSelection();
     }
     private void ShowError(string message) =>
         _notices.Set(NoticeKey, new NoticeContent(NoticeSeverity.Error, "Meeting needs attention", message));

@@ -22,6 +22,7 @@ public sealed class MeetingSuggestions(
     private Task _monitor = Task.CompletedTask;
     private Task<MeetingSuggestionOutcome> _confirmation = Task.FromResult(MeetingSuggestionOutcome.Skipped);
     private MeetingDetectionCandidate? _observed;
+    private (MeetingDetectionCandidate? Offer, bool Confirming) _published;
     private bool _enabled;
     private bool _available;
     private bool _started;
@@ -53,7 +54,7 @@ public sealed class MeetingSuggestions(
             InvalidateObservation();
         }
         if (_observed is { } candidate && isActiveSelection(candidate)) _tracker.Dismiss(candidate);
-        Changed?.Invoke();
+        PublishChanges();
     }
 
     public void Dismiss()
@@ -61,7 +62,7 @@ public sealed class MeetingSuggestions(
         if (Offer is not { } candidate) return;
         _tracker.Dismiss(candidate);
         InvalidateObservation();
-        Changed?.Invoke();
+        PublishChanges();
     }
 
     public Task<MeetingSuggestionOutcome> ConfirmAsync(Func<MeetingDetectionCandidate, bool> open)
@@ -80,7 +81,7 @@ public sealed class MeetingSuggestions(
         _closing = true;
         _cancellation.Cancel();
         InvalidateObservation();
-        Changed?.Invoke();
+        PublishChanges();
     }
 
     /// <summary>Join both producers before disposing or resuming after a failed shutdown.</summary>
@@ -126,7 +127,7 @@ public sealed class MeetingSuggestions(
                     {
                         if (token.IsCancellationRequested) break;
                         InvalidateObservation();
-                        Changed?.Invoke();
+                        PublishChanges();
                         if (!_unavailableReported)
                         {
                             _unavailableReported = true;
@@ -146,7 +147,7 @@ public sealed class MeetingSuggestions(
                         // Busy scans can identify an already-active meeting, but cannot prove absence.
                         if (_available) _tracker.Update(candidate, _time.GetElapsedTime(_origin), enabled: true, busy: false);
                         else InvalidateObservation();
-                        Changed?.Invoke();
+                        PublishChanges();
                     }
                 }
                 await Task.Delay(TimeSpan.FromSeconds(2), _time, token);
@@ -161,7 +162,7 @@ public sealed class MeetingSuggestions(
         await Task.Yield();
         try
         {
-            Changed?.Invoke();
+            PublishChanges();
             token.ThrowIfCancellationRequested();
             var current = await detector.ReadAsync(token);
             token.ThrowIfCancellationRequested();
@@ -191,8 +192,16 @@ public sealed class MeetingSuggestions(
         finally
         {
             IsConfirming = false;
-            Changed?.Invoke();
+            PublishChanges();
         }
+    }
+
+    private void PublishChanges()
+    {
+        var current = (Offer, IsConfirming);
+        if (_published == current) return;
+        _published = current;
+        Changed?.Invoke();
     }
 
     private void InvalidateObservation()

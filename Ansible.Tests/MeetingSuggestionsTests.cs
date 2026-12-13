@@ -24,6 +24,46 @@ public sealed partial class DictationSessionTests
         Assert.All(harness.CallbackThreads, thread => Assert.Equal(Environment.CurrentManagedThreadId, thread));
     });
 
+    [Fact]
+    public Task MeetingSuggestionsNotifyOnlyWhenTheOfferOrConfirmationChanges() => UiThread.RunAsync(async () =>
+    {
+        await using var harness = new SuggestionsHarness();
+        var suggestions = harness.Suggestions;
+        var changes = new List<(MeetingDetectionCandidate? Offer, bool Confirming)>();
+        suggestions.Changed += () => changes.Add((suggestions.Offer, suggestions.IsConfirming));
+        await harness.OfferAsync();
+        for (var i = 0; i < 100; i++) suggestions.Refresh();
+        await harness.ObserveAsync(SuggestedTeams);
+        var confirmation = suggestions.ConfirmAsync(harness.Open);
+        (await harness.Detector.NextAsync()).Complete(SuggestedTeams);
+        Assert.Equal(MeetingSuggestionOutcome.Opened, await confirmation);
+        Assert.Equal([(SuggestedTeams, false), (SuggestedTeams, true), (null, false)], changes);
+    });
+
+    [Fact]
+    public Task MeetingSuggestionsRecheckSelectionWhileBlockedAndResumeAfterRelease() => UiThread.RunAsync(async () =>
+    {
+        await using var harness = new SuggestionsHarness();
+        await harness.OfferAsync();
+        harness.SetGate(disable: false, blocked: true);
+        Assert.Null(harness.Suggestions.Offer);
+        harness.Active = SuggestedTeams;
+        harness.Suggestions.Refresh();
+        harness.Active = null;
+        harness.SetGate(disable: false, blocked: false);
+        await harness.ObserveAsync(SuggestedTeams);
+        await harness.ObserveAsync(SuggestedTeams);
+        await harness.ObserveAsync(SuggestedTeams);
+        Assert.Null(harness.Suggestions.Offer);
+        var other = SuggestedTeams with { ProcessId = 43 };
+        await harness.ObserveAsync(other);
+        await harness.ObserveAsync(other);
+        await harness.ObserveAsync(other);
+        Assert.Equal(other, harness.Suggestions.Offer);
+        harness.Suggestions.Dismiss();
+        Assert.Null(harness.Suggestions.Offer);
+    });
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
