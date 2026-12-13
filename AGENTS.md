@@ -26,7 +26,7 @@ The code map below describes the current layout, not required module boundaries.
 ## Current implementation
 
 - The app targets .NET 10 and uses single-project MSIX with self-contained .NET NativeAOT and Windows App SDK deployment.
-- Build on Windows x64 or Windows 11 ARM64 with x64 tool emulation. Both x64 and ARM64 target CPU/Vulkan. ARM64 uses baseline ARMv8-A/NEON through clang-cl and VS ARM64 tools, without OpenMP. Vulkan shaders use x64 host tools. ARM64 Nemotron CPU WAV and paced streaming passed on one device. Keep architectures in separate runtime directories. x86 and NPU are unsupported. Qualify each model/device combination separately.
+- Build on Windows x64 or Windows 11 ARM64 with x64 tool emulation. Both x64 and ARM64 target CPU/Vulkan. ARM64 uses baseline ARMv8-A/NEON through clang-cl and VS ARM64 tools, without OpenMP. Vulkan shaders use x64 host tools. ARM64 Nemotron ASR Q8 passed CPU and Vulkan WAV and paced streaming checks on an NVIDIA RTX Spark N1X. Keep architectures in separate runtime directories. x86 and NPU are unsupported. Qualify each model/device combination separately.
 - Recognition runs in-process through the audio.cpp C ABI, using `audiocpp.dll`.
 - The native build pins audio.cpp v0.9.0. It applies tracked patches, including the Nemotron cumulative streaming timestamp patch, and compiles `nemotron_3_diar`. Upstream support does not imply support in this compiled backend.
 - Catalog entries carry an `asr` or `diar` task. Omitted task means ASR. Only family `nemotron_3_diar` may be `diar`.

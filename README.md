@@ -102,6 +102,8 @@ For CPU only, replace the second command with:
 
 For ARM64, install Visual Studio's C++ ARM64 and Clang tools. These commands
 build the native runtime and unsigned release package for CPU inference.
+For CPU and GPU inference, use `-Backend vulkan` in both commands with the
+[x64 Vulkan SDK](docs/development.md#arm64-builds) on the build machine.
 
 ```powershell
 .\tools\Build-AudioNative.ps1 -Architecture arm64 -Backend cpu
@@ -170,8 +172,9 @@ toolchains, commands, and precompiled runtime storage.
   and OpenAI model IDs. There is no provider fallback. Originals are kept.
 
 - x64 CPU/Vulkan is the default build. On Windows ARM64, Nemotron ASR Q8 passed
-  CPU WAV and paced streaming checks on one device. ARM64 Vulkan, microphone
-  capture and insertion still need qualification. x86 and NPU inference are unsupported.
+  [CPU and Vulkan WAV and paced streaming checks](docs/native-validation.md#arm64-qualification)
+  on an NVIDIA RTX Spark N1X. ARM64 microphone capture and insertion still need
+  qualification. x86 and NPU inference are unsupported.
 - File transcription accepts WAV only, up to five minutes, 100 MiB on disk,
   and 64 MiB decoded audio.
   App recognition operations have a five-minute timeout.

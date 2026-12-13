@@ -53,6 +53,38 @@ checks. Keep model memory safeguards enabled. For an ARM64 CPU/Vulkan runtime,
 repeat the recognition command with `--backend vulkan` on a device with a
 compatible ARM64 Vulkan driver. CPU success does not qualify GPU recognition.
 
+### NVIDIA RTX Spark N1X
+
+On 2026-12-12, the Windows 11 ARM64 Release build passed Nemotron ASR 0.6B Q8
+WAV and paced streaming tests on an RTX Spark N1X with NVIDIA driver 621.24.
+The explicit Vulkan probe reported the NVIDIA device. Windows GPU engine
+counters recorded work for the probe process. The ARM64 MSIX passed native
+dependency and WinUI resource verification.
+
+The packaged Auto worker selected Vulkan for both modes on the 14.072-second
+public sample. The first two rows show median processing time across three
+warmed runs, excluding model loading, warmup and microphone pacing. The last
+two rows show median wall time from three paced streams per backend using
+`--stream-only --repeat 3` and the same packaged DLL.
+
+| Measurement | CPU | Vulkan |
+| --- | ---: | ---: |
+| WAV processing | 1,288.4 ms | 239.0 ms |
+| Streaming processing | 1,854.6 ms | 715.7 ms |
+| Stream start to first preview | 1,335.0 ms | 1,307.4 ms |
+| End of input to final text | 163.4 ms | 63.4 ms |
+
+The first explicit Vulkan WAV run took 11.9 seconds including startup.
+The first Auto WAV run with a fresh benchmark cache took 51.0 seconds including
+qualification. Each paced run returned 28 words with 25 previews before input
+ended. CPU and Vulkan also produced identical transcripts on all four LibriSpeech
+WAV files in the pinned audio.cpp `assets/asr_validation/librispeech` directory.
+Two clips matched their reference words after ignoring case and punctuation.
+One contained a misspelling and one used a contraction.
+
+These results cover one device, driver and model. They do not establish live
+microphone latency, meeting performance or behavior on other ARM64 GPUs.
+
 ## Run the probe
 
 This command selects Moonshine explicitly, transcribes the WAV, then feeds the
@@ -345,15 +377,10 @@ microphone/video acoustic synchronization or physical multi-monitor behavior.
 - Dictation/file recognition operations have a five-minute timeout; the probe uses three
   minutes. WAV input is limited to five minutes, 100 MiB on disk, and 64 MiB of
   decoded floats. Native calls can outlast these deadlines while cleanup waits.
-- ARM64 CPU/Vulkan audio.cpp, capture helpers, DeviceProbe, and the NativeAOT MSIX bundle
-  cross-compiled successfully on Windows x64. On Windows 11 ARM64 (NVIDIA RTX Spark N1X),
-  the ARM64 NativeAOT probe transcribed the public sample with `nemotron-asr-0.6b-q8`
-  on CPU. WAV and paced streaming each returned 28 words, with previews during input.
-  This covers one model and device using ARMv8-A/NEON without OpenMP.
+- ARM64 CPU and Vulkan recognition passed on [one NVIDIA device](#nvidia-rtx-spark-n1x).
   Run capture, insertion, and clean-machine checks before shipping.
-  See [ARM64 builds](development.md#arm64-builds).
-  ARM64 Vulkan execution remains unqualified. NPU inference is not implemented. Clean-machine deployment
-  and physical microphone-driver failure behavior remain unqualified.
+  See [ARM64 builds](development.md#arm64-builds). NPU inference is not implemented.
+  Physical microphone-driver failure behavior remains unqualified.
 
 See [model behavior](user-guide.md#model-behavior) for the supported app workflows
 and [tests](development.md#tests) for the separate native integration test.

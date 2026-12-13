@@ -72,7 +72,7 @@ searching PATH. Windows ARM64 can run native ARM64 Clang or x64 Clang.
 The pinned CMake and Ninja executables still use x64 emulation on ARM64.
 Use `-ClangCompiler <path>` to select an existing portable compiler.
 The x64 cross-build used LLVM 21.1.8 and MSVC libraries 14.51.36231.
-The Windows ARM64 CPU build used Visual Studio 2026, ARM64 Clang 22.1.3,
+The Windows ARM64 CPU and Vulkan builds used Visual Studio 2026, ARM64 Clang 22.1.3,
 MSVC libraries 14.52.37025 and the ARM64 .NET 11 SDK targeting .NET 10.
 
 ```powershell
@@ -91,11 +91,19 @@ ARM64 uses baseline ARMv8-A/NEON, with OpenMP disabled. It does not use x64 AVX
 flags, ARM dot-product instructions, FP16 arithmetic, or host CPU tuning.
 All six configured model families remain compiled.
 
-For CPU plus Vulkan, use `-Backend vulkan` instead. The build uses the x64
-Vulkan SDK shader compiler and builds GGML's shader generator with a separate
-x64 toolchain. The tracked optional-loader patch needs SDK headers rather than
-an ARM64 Vulkan import library. The target device supplies the Vulkan loader and
-compatible GPU driver. No SDK installation is needed on that device to run the app.
+For CPU plus Vulkan, use the x64 Vulkan SDK even on Windows ARM64. The build
+uses x64 `glslc.exe` and builds GGML's shader generator with a separate x64
+toolchain. Set `VULKAN_SDK` or pass the SDK root to `-VulkanSdk`. The ARM64
+build was tested with SDK 1.4.363.0.
+
+```powershell
+.\tools\Build-AudioNative.ps1 -Architecture arm64 -Backend vulkan
+.\tools\Publish-Ansible.ps1 -Architecture arm64 -Backend vulkan
+```
+
+The optional-loader patch keeps the runtime independent of the SDK. The target
+device supplies the Vulkan loader and compatible GPU driver. See the
+[ARM64 probe results](native-validation.md#arm64-qualification).
 
 The runtime lives in `.runtime\native-arm64`; x64 stays in `.runtime\native`.
 The app selects matching native content and publishes a matching DeviceProbe.
