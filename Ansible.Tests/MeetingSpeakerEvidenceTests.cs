@@ -256,6 +256,19 @@ public sealed class MeetingSpeakerEvidenceTests
     }
 
     [Fact]
+    public async Task RevisedPlaybackChunkKeepsItsNewTimesUntilItHasAnAlignedMatch()
+    {
+        await using var evidence = Create();
+        var earlier = Turn(0, 1);
+        var corrected = earlier with { StartSeconds = 2, EndSeconds = 3 };
+        MeetingTurn[] turns = [corrected];
+
+        evidence.RefinePlaybackChunkTurns(turns, [earlier], 5 * 16000);
+
+        Assert.Equal(corrected, Assert.Single(turns));
+    }
+
+    [Fact]
     public async Task PlaybackReuseDoesNotCopyOneOldTimingOntoMultipleNewOccurrences()
     {
         await using var evidence = Create();
