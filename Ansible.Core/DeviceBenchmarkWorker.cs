@@ -22,7 +22,7 @@ public static partial class DeviceBenchmarkWorker
             request = JsonSerializer.Deserialize(Convert.FromBase64String(args[1]), DeviceBenchmarkJson.Default.DeviceBenchmarkRequest)
                 ?? throw new InvalidDataException("Device benchmark request is null.");
             if (request.Backend is not NativeBackend.Cpu and not NativeBackend.Vulkan ||
-                request.Mode is not "offline" and not "streaming" || request.History is not 0 and not 4096 ||
+                request.Mode is not "offline" and not "streaming" || request.History is not 0 and not NativeAudioEngine.MeetingHistorySteps ||
                 request.Mode == "offline" && request.History != 0 || request.Device < 0)
                 throw new InvalidDataException("Device benchmark request contains invalid options.");
             var engine = new NativeAudioEngine(request.Library, request.Catalog, request.Models, request.Threads, request.Headroom);
@@ -71,6 +71,19 @@ public static partial class DeviceBenchmarkWorker
             native.IsQualificationFatal && !(backend == NativeBackend.Vulkan && native.IsDeviceMemoryFailure);
         return new(backend, null, message, fatal);
     }
+
+    internal static double WarmMedian(Func<double> trial, Action? reset)
+    {
+        trial();
+        var measurements = new double[3];
+        for (var index = 0; index < measurements.Length; index++)
+        {
+            reset?.Invoke();
+            measurements[index] = trial();
+        }
+        Array.Sort(measurements);
+        return measurements[measurements.Length / 2];
+    }
 }
 
 public sealed partial class NativeAudioEngine
@@ -78,74 +91,107 @@ public sealed partial class NativeAudioEngine
     internal Task<double> BenchmarkAsync(AudioModel model, WaveAudio audio, RecognitionOptions options, string mode, int history) =>
         RunExclusiveAsync(() => NativeOperation.Run(() =>
         {
-            var decodedBytes = NativeMemory.ValidateAudio(audio, CancellationToken.None);
-            if (history > 0 && ModelSelectionPolicy.RequiresCompanion(model))
-                EnsurePairedSession(model, options, CancellationToken.None);
-            else EnsureSession(model, mode, decodedBytes, options, CancellationToken.None, history);
+            var token = CancellationToken.None;
+            var decodedBytes = NativeMemory.ValidateAudio(audio, token);
+            if (history > 0)
+            {
+                RequireMeetingModel(model);
+                var pcm = SamplePcm(audio);
+                return DeviceBenchmarkWorker.WarmMedian(() => WithMeetingStreams(model, options, token, Measure), Reset);
+
+                double Measure(MeetingStreams streams)
+                {
+                    var elapsed = MeasureMeetingSample(pcm, (reader, updates) => ProcessMeeting(streams, reader, updates, token));
+                    if (ModelSelectionPolicy.RequiresCompanion(model) && streams.Diarization?.HasSpeakerActivity != true)
+                        throw new InvalidDataException("The public sample produced no speaker activity during paired qualification.");
+                    return elapsed;
+                }
+            }
+
+            EnsureSession(model, mode, decodedBytes, options, token);
+            return DeviceBenchmarkWorker.WarmMedian(() =>
+            {
+                var stopwatch = Stopwatch.StartNew();
+                var result = Recognize();
+                stopwatch.Stop();
+                RequireSampleSpeech(result.SpeechText);
+                return stopwatch.Elapsed.TotalMilliseconds;
+            }, mode == "streaming" ? Reset : null);
+
+            void Reset()
+            {
+                try { CleanupStream(true); }
+                catch (Exception error) { throw new AggregateException("Benchmark stream reset failed.", error); }
+            }
+
             RecognitionResult Recognize()
             {
                 if (mode == "offline")
                 {
-                    using var request = CreateRequest(options, CancellationToken.None);
+                    using var request = CreateRequest(options, token);
                     SetRequestAudio(request, audio);
                     NativeAudioApi.Check(NativeAudioApi.SessionRun(_session!.DangerousGetHandle(), request.DangerousGetHandle(), out var pointer),
                         "benchmark public sample");
                     using var owned = new NativeAudioHandle(pointer, NativeHandleKind.Result);
-                    return ReadResult(pointer, model.Family!, CancellationToken.None);
+                    return ReadResult(pointer, model.Family!, token);
                 }
-                var channel = Channel.CreateBounded<byte[]>(1);
-                var pcm = new byte[audio.Samples.Length * 2];
-                for (var index = 0; index < audio.Samples.Length; index++)
-                {
-                    var sample = (short)Math.Clamp((int)Math.Round(audio.Samples[index] * 32768), short.MinValue, short.MaxValue);
-                    pcm[index * 2] = (byte)sample;
-                    pcm[index * 2 + 1] = (byte)(sample >> 8);
-                }
-                channel.Writer.TryWrite(pcm);
-                channel.Writer.TryComplete();
-                var updates = new BenchmarkProgress();
-                var result = StreamCore(model, channel.Reader, options, updates, CancellationToken.None, null,
-                    history == 0 ? NativeMemory.MaximumStreamFrames : 16000L * 120 * 60, history).Result;
-                if (history > 0 && ModelSelectionPolicy.RequiresCompanion(model) &&
-                    (_diarization?.HasSpeakerActivity != true || updates.Count == 0))
-                    throw new InvalidDataException("The public sample produced no live speaker updates during paired qualification.");
-                return result;
+                return StreamCore(model, SampleReader(SamplePcm(audio)), options, new InlineProgress(_ => { }), token, null);
             }
-            static void Validate(RecognitionResult result)
-            {
-                var speech = result.SpeechText;
-                if (string.IsNullOrWhiteSpace(speech) || !speech.Contains("mother nature", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Public sample recognition did not contain the required Mother Nature speech anchor.");
-            }
-            Validate(Recognize());
-            if (mode == "streaming")
-            {
-                try { CleanupStream(true); }
-                catch (Exception error) { throw new AggregateException("Benchmark warmup reset failed.", error); }
-            }
-            var measurements = new double[3];
-            for (var trial = 0; trial < measurements.Length; trial++)
-            {
-                var stopwatch = Stopwatch.StartNew();
-                var measured = Recognize();
-                stopwatch.Stop();
-                Validate(measured);
-                measurements[trial] = stopwatch.Elapsed.TotalMilliseconds;
-                if (mode == "streaming" && trial + 1 < measurements.Length) CleanupStream(true);
-            }
-            Array.Sort(measurements);
-            return measurements[measurements.Length / 2];
         }, success =>
         {
             try { CleanupOperation(success); }
             catch (Exception error) { throw new AggregateException("Benchmark reset or teardown failed.", error); }
         }), CancellationToken.None);
 
-    // Synchronous consumption includes managed incremental attribution in the measured work.
-    // Qualification still excludes storage and UI, which require separate whole-app measurements.
-    private sealed class BenchmarkProgress : IProgress<TranscriptUpdate>
+    internal static double MeasureMeetingSample(byte[] pcm,
+        Func<ChannelReader<MeetingAudioPacket>, IProgress<TranscriptUpdate>, TranscriptUpdate> process)
     {
-        public int Count { get; private set; }
-        public void Report(TranscriptUpdate value) => Count++;
+        var packet = new MeetingAudioPacket(pcm, pcm);
+        var audio = SampleReader(packet);
+        var live = new HashSet<MeetingAudioSource>();
+        var progress = new InlineProgress(update =>
+        {
+            if (update.IsFinal || update.SpeakerTurns is null) return;
+            foreach (var turn in update.SpeakerTurns)
+                if (!string.IsNullOrWhiteSpace(turn.Text)) live.Add(turn.Source);
+        });
+        var stopwatch = Stopwatch.StartNew();
+        var final = process(audio, progress);
+        stopwatch.Stop();
+        if (!final.IsFinal || final.ProcessedSamples != packet.Samples || final.SpeakerTurns is null)
+            throw new InvalidDataException("Meeting qualification did not finalize the full public sample.");
+        foreach (var source in new[] { MeetingAudioSource.Playback, MeetingAudioSource.Microphone })
+        {
+            if (!live.Contains(source))
+                throw new InvalidDataException($"The public sample produced no live {source} speech during meeting qualification.");
+            RequireSampleSpeech(MergeSpeech(final.SpeakerTurns.Where(turn => turn.Source == source)), source.ToString());
+        }
+        return stopwatch.Elapsed.TotalMilliseconds;
+    }
+
+    private static void RequireSampleSpeech(string? speech, string source = "recognition")
+    {
+        if (speech?.Contains("mother nature", StringComparison.OrdinalIgnoreCase) != true)
+            throw new InvalidDataException($"Public sample {source} did not contain the required Mother Nature speech anchor.");
+    }
+
+    private static ChannelReader<T> SampleReader<T>(T packet)
+    {
+        var channel = Channel.CreateBounded<T>(1);
+        channel.Writer.TryWrite(packet);
+        channel.Writer.Complete();
+        return channel.Reader;
+    }
+
+    private static byte[] SamplePcm(WaveAudio audio)
+    {
+        var pcm = new byte[audio.Samples.Length * 2];
+        for (var index = 0; index < audio.Samples.Length; index++)
+        {
+            var sample = (short)Math.Clamp((int)Math.Round(audio.Samples[index] * 32768), short.MinValue, short.MaxValue);
+            pcm[index * 2] = (byte)sample;
+            pcm[index * 2 + 1] = (byte)(sample >> 8);
+        }
+        return pcm;
     }
 }

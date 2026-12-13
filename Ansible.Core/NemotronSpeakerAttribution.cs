@@ -133,7 +133,7 @@ public sealed class NemotronSpeakerAttribution
         {
             if (turnText.Length == 0) return;
             turns.Add(new(turnSpeaker, turnStart / (double)SampleRate, turnEnd / (double)SampleRate,
-                turnText.ToString().Trim()) { TimingQuality = turnQuality });
+                turnText.ToString().Trim()) { TimingQuality = turnQuality, Source = MeetingAudioSource.Playback });
             turnText.Clear();
         }
     }

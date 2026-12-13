@@ -165,7 +165,7 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
             var recording = await DictationAudioBuffer.ReadAsync(audio, cancellationToken);
             return await TranscribeAsync(model, recording, options, progress, cancellationToken);
         }
-        var result = (await RunExclusiveAsync(() => RunAutoStream(model, audio, options, progress, cancellationToken, onReady), cancellationToken)).Result;
+        var result = await RunExclusiveAsync(() => RunAutoStream(model, audio, options, progress, cancellationToken, onReady), cancellationToken);
         progress?.Report(new TranscriptUpdate(result.DisplayText, true, result.SpeechText)
             { ProcessedSamples = result.ProcessedSamples, WordTimings = result.WordTimings });
         return result;
@@ -177,7 +177,7 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
     public Task PrepareMeetingAsync(AudioModel model, RecognitionOptions options, CancellationToken token)
     {
         RequireMeetingModel(model);
-        return PrepareForModeAsync(model, options, "streaming", 4096, token);
+        return PrepareForModeAsync(model, options, "streaming", MeetingHistorySteps, token);
     }
 
     private Task PrepareForModeAsync(AudioModel model, RecognitionOptions options, string mode, int history, CancellationToken cancellationToken)
@@ -198,34 +198,22 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
     public Task UnloadAsync(CancellationToken cancellationToken) =>
         RunExclusiveAsync(() => { ReleaseModel(); return true; }, cancellationToken);
 
-    // A paired meeting's final is created inside the stream and published by the caller after cleanup.
-    internal sealed record StreamOutcome(RecognitionResult Result, TranscriptUpdate? MeetingFinal);
-
-    private StreamOutcome StreamCore(
+    private RecognitionResult StreamCore(
         AudioModel model, ChannelReader<byte[]> audio, RecognitionOptions options,
-        IProgress<TranscriptUpdate>? progress, CancellationToken token, Action? onReady,
-        long maximumFrames = NativeMemory.MaximumStreamFrames, int historySteps = 0)
+        IProgress<TranscriptUpdate>? progress, CancellationToken token, Action? onReady)
     {
-        if (historySteps > 0 && ModelSelectionPolicy.RequiresCompanion(model))
-            EnsurePairedSession(model, options, token);
-        else EnsureSession(model, "streaming", NativeMemory.MaximumStreamFrames * sizeof(float), options, token, historySteps);
-        var diarization = historySteps > 0 && ModelSelectionPolicy.RequiresCompanion(model) ? _diarization : null;
+        EnsureSession(model, "streaming", NativeMemory.MaximumStreamFrames * sizeof(float), options, token);
         token.ThrowIfCancellationRequested();
         using var request = CreateRequest(options, token);
         token.ThrowIfCancellationRequested();
         var session = _session!.DangerousGetHandle();
-        long frames = 0;
-        double seconds = 0;
-        NativeOperation.Step(token, () => NativeAudioApi.Check(
-            NativeAudioApi.StreamPolicy(session, 0, 0, out frames, out seconds), "read the streaming cadence"));
-        var preferred = StreamingPacketFrames(frames, seconds);
+        var preferred = StreamingPacketFrames(session, token);
         var buffer = new byte[preferred * 2];
         var used = 0;
         long offset = 0;
         long receivedFrames = 0;
         var transcript = new StreamingTranscript();
         NativeOperation.Step(token, () => SetStreamingAudioContract(request));
-        diarization?.Start(token);
         NativeOperation.Step(token, () =>
         {
             _streamStartAttempted = true;
@@ -241,10 +229,8 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
                 if (packet is null || packet.Length == 0 || packet.Length % 2 != 0)
                     throw new InvalidDataException("Dictation requires complete PCM16 samples.");
                 receivedFrames = checked(receivedFrames + packet.Length / 2);
-                if (receivedFrames > maximumFrames)
-                    throw new InvalidDataException(historySteps == 0
-                        ? "Dictation audio exceeds the five-minute limit."
-                        : "Meeting audio exceeds the two-hour limit.");
+                if (receivedFrames > NativeMemory.MaximumStreamFrames)
+                    throw new InvalidDataException("Dictation audio exceeds the five-minute limit.");
                 var index = 0;
                 while (index < packet.Length)
                 {
@@ -255,7 +241,7 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
                     index += count;
                     if (used == buffer.Length)
                     {
-                        Push(session, buffer.AsSpan(0, used), offset, model.Family!, transcript, progress, token, diarization);
+                        Push(session, buffer.AsSpan(0, used), offset, model.Family!, transcript, progress, token);
                         offset += used / 2;
                         used = 0;
                     }
@@ -263,18 +249,17 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
             }
         }
         if (used > 0)
-            Push(session, buffer.AsSpan(0, used), offset, model.Family!, transcript, progress, token, diarization);
+            Push(session, buffer.AsSpan(0, used), offset, model.Family!, transcript, progress, token);
         token.ThrowIfCancellationRequested();
-        diarization?.Finish(token);
         NativeAudioApi.Check(NativeAudioApi.StreamFinish(session, out var result), "finish native dictation");
         using var owned = new NativeAudioHandle(result, NativeHandleKind.Result);
         token.ThrowIfCancellationRequested();
-        var recognized = ReadResult(result, model.Family!, token) with { ProcessedSamples = receivedFrames };
-        if (historySteps == 0)
-            recognized = recognized with { WordTimings = ReadSpeechWordTimings(result, model.Family!, recognized.SpeechText, receivedFrames, token) };
-        var meetingFinal = diarization?.CreateFinal(result, recognized.SpeechText
-            ?? throw new InvalidDataException("The ASR model returned no authoritative meeting speech."), receivedFrames, token);
-        return new(recognized, meetingFinal);
+        var recognized = ReadResult(result, model.Family!, token);
+        return recognized with
+        {
+            ProcessedSamples = receivedFrames,
+            WordTimings = ReadSpeechWordTimings(result, model.Family!, recognized.SpeechText, receivedFrames, token)
+        };
     }
 
     private static unsafe void Push(
@@ -390,7 +375,8 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
         return Marshal.PtrToStringUTF8(text) ?? throw new InvalidDataException("The native transcript pointer is null.");
     }
 
-    private static RecognitionResult ReadResult(nint result, string family, CancellationToken token, bool optionalText = false)
+    private static RecognitionResult ReadResult(nint result, string family, CancellationToken token,
+        bool optionalText = false, bool zeroPcm = false)
     {
         var text = ReadText(result, optionalText) ?? "";
         List<string> segments = [];
@@ -414,7 +400,7 @@ public sealed partial class NativeAudioEngine : IRecognitionEngine, IMeetingReco
                 ?? throw new InvalidDataException("The native speaker turn pointer is null."));
         }
         token.ThrowIfCancellationRequested();
-        return NativeTranscript.Normalize(family, text, segments, turns);
+        return NativeTranscript.Normalize(family, text, segments, turns, zeroPcm);
     }
 
     private void EnsureSession(AudioModel model, string mode, long decodedBytes, RecognitionOptions options, CancellationToken token, int historySteps = 0)

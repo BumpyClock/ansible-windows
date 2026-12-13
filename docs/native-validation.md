@@ -17,8 +17,9 @@ The native build pins audio.cpp v0.9.0, applies tracked patches including
 optional Vulkan. Compiled families include `nemotron_3_diar`. The patch publishes
 cumulative Nemotron token timestamps on stream updates. Paired meetings combine
 playback ASR timestamps with the Nemotron 3 diarizer on the same playback stream.
-Microphone ASR runs separately and retains local-source identity. Qualification
-of the playback pair alone does not qualify the combined two-stream workload.
+Microphone ASR runs separately and retains local-source identity. Auto measures
+the two streams together. The playback-only functional checks below have a
+narrower scope.
 
 The [catalog](../tools/audio-models.json) pins each model's revision, file length,
 SHA-256, license, task, and capabilities. Use those capabilities rather than assuming
@@ -220,8 +221,9 @@ memory checks and deadlines.
 
 Each engine caches runtime content hashes against opened-file identity. Auto
 still checks dependency membership, file changes and hardware/driver identity
-before reusing a selection. The main DLL is hashed once. Cache identity version
-4 invalidates earlier qualification entries after this measurement change.
+before reusing a selection. The main DLL is hashed once. Dictation uses cache
+identity version 5. Version 6 distinguishes two-channel meeting measurements
+from earlier playback-only entries.
 
 On 2026-10-11, Auto qualification on pinned Moonshine Tiny Q8 used the
 14.07-second bundled Mother Nature sample, CPU and Vulkan, and four threads.
@@ -240,6 +242,40 @@ audio feed time and is not pure inference latency. These measurements do not
 qualify other models, long live dictation, or meeting history.
 
 ## Meeting qualification
+
+The Auto worker runs the same public PCM on microphone and playback over one
+shared timeline. It starts the native sessions before timing, then measures
+both streams from input processing through attribution and final recognition.
+Each source must produce live speech and the expected final phrase. Paired
+models must also show diarizer activity. The worker discards a warmup and
+returns the median of three trials. A meeting must use at most half the
+sample duration. Older single-stream meeting measurements are ignored.
+Dictation keeps its existing cache. Physical capture, Teams, optional timing
+refinement and UI latency require separate checks.
+
+On 2026-12-13, the ARM64 NativeAOT worker from the unsigned MSIX processed
+the same 14.07-second public clip on both channels on an NVIDIA RTX Spark N1X
+(driver 621.24, four CPU threads). Nemotron and Kroko used the Nemotron 3
+Diarization Q8 companion. Kroko used the hotword phrase "Mother Nature".
+Auto selected Vulkan for all three models.
+
+| ASR model | CPU median | Vulkan median | First preparation | Cached preparation |
+| --- | ---: | ---: | ---: | ---: |
+| Nemotron ASR Q8 | 6.52 s | 1.62 s | 47.37 s | 2.33 s |
+| Kroko English 64-L Q8 | 4.42 s | 2.32 s | 31.24 s | 0.83 s |
+| VibeVoice streaming Q4 | Timed out at 150 s | 2.80 s | 184.33 s | 7.42 s |
+
+Preparation includes connecting a Release build of the Core engine, reading
+the clip and preparing the meeting. Each first run started with an empty
+cache. VibeVoice preparation included the CPU timeout. A fresh engine then
+reused each device choice and its measurement timestamp. Both channels
+produced live text and the expected final phrase in all six runs.
+
+In a separate paced Nemotron CPU check, playback carried 126.6 seconds of
+speech and the microphone supplied zeros. The queue peaked at 11 of 300
+packets, the first speaker label arrived at 5.2 seconds and final text
+arrived 1.0 second after input ended. All nine repetitions of the phrase
+were recognized. These checks used one recorded speaker on one device.
 
 Paired Nemotron or Kroko speaker checks use the native DLL, the public sample,
 and the selected ASR plus `nemotron-3-diarization-q8`:
@@ -350,8 +386,11 @@ microphone/video acoustic synchronization or physical multi-monitor behavior.
   The app parses its speaker-attributed text for shortcut insertion. Unexpected
   output remains unknown and is not inserted; its speech-word count stays unknown.
   Meeting finalization rejects unknown speech from either source instead of
-  replacing live turns with a successful empty transcript. Known empty speech
-  remains a valid final result.
+  replacing live turns with a successful empty transcript. A VibeVoice meeting
+  channel with no speech metadata can report empty text or repeated
+  `[Silence]` markers. These count as silence only if the channel supplied
+  audio and every PCM sample was exactly zero. A single nonzero sample rules
+  out this exception. Dictation still requires authoritative speech.
 - Offline VibeVoice 7B microphone dictation buffers at most five minutes of PCM16
   in memory, then uses offline recognition after Finish. This does not enable
   native streaming or live previews for that model.
@@ -364,10 +403,11 @@ microphone/video acoustic synchronization or physical multi-monitor behavior.
   apps to force a model load.
 - Unconfigured meetings use Nemotron ASR with the Nemotron 3 companion when
   both are installed. If Nemotron ASR is missing, installed Kroko uses that
-  companion. Recognition and the diarizer share the captured stream, joint
-  memory admission, and native reset or disposal. If no paired Nemotron or Kroko
+  companion. Playback ASR and the diarizer share playback audio, joint memory
+  admission, and native reset or disposal. If no paired Nemotron or Kroko
   ASR is available, meetings keep VibeVoice streaming with a 4096-step rolling
-  native history, including when the companion is absent. Capture is limited to two hours and Pause/Resume keeps one stream.
+  native history, including when the companion is absent. Capture is limited
+  to two hours. Pause/Resume keeps the microphone and playback streams open.
   Those limits are not evidence of two-hour speaker accuracy or latency.
   `NativeMeetingTests` covers the retained VibeVoice path. Paired speaker
   checks use `Test-SpeakerModels.ps1` when the native runtime and weights are

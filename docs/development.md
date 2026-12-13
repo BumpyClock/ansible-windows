@@ -452,9 +452,10 @@ the same native assets:
 .\tools\Test-SpeakerModels.ps1 -Model both
 ```
 
-Source-isolation checks use Kroko and the public WAV without opening a
-microphone. They verify live microphone text with silent playback and retention
-of both sources when both channels contain speech:
+Source-isolation checks feed the public WAV to Nemotron, Kroko and VibeVoice
+streaming without opening a microphone. Each installed model must produce
+live microphone text with silent playback and retain both sources when both
+channels contain speech. Cases with missing assets are skipped.
 
 ```powershell
 dotnet test .\Ansible.Tests\Ansible.Tests.csproj --filter 'FullyQualifiedName~NativeMeetingSourceTests'

@@ -37,7 +37,7 @@ internal static class DeviceBenchmark
 {
     internal const string ResultPrefix = "ANSIBLE_DEVICE_RESULT:";
     // Live meetings run for up to two hours behind a 30-second backlog; half real time leaves room for
-    // capture, the first uncached update and slower passages. Paired Nemotron measured 0.31x on a 4-thread CPU.
+    // capture, the first uncached update and slower passages.
     internal const double MaximumMeetingRealTimeFactor = 0.5;
     // Both probes run inside one five-minute recognition operation. Their deadlines leave room for preparation, so a
     // hung probe ends as that device's failure and the other device's result is cached, rather than the operation
@@ -133,7 +133,8 @@ internal static class DeviceBenchmark
         DeviceBenchmarkIdentity runtimeIdentity)
     {
         token.ThrowIfCancellationRequested();
-        var identity = $"benchmark-v5|{modelHash}|{request.ModelId}|{request.Mode}|{request.History}|" +
+        var workload = request.History > 0 ? "benchmark-v6" : "benchmark-v5";
+        var identity = $"{workload}|{modelHash}|{request.ModelId}|{request.Mode}|{request.History}|" +
             $"{request.Device}|{request.Threads}|{request.Headroom}|{request.UseDictionary}|" +
             runtimeIdentity.Read(request.Library, request.Sample, token);
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));

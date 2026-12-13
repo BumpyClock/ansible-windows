@@ -132,13 +132,12 @@ public sealed partial class NativeAudioEngine
         if (diagnostics is not null) diagnostics.SelectionSource = status.Source;
     }
 
-    private StreamOutcome RunAutoStream(AudioModel model, ChannelReader<byte[]> audio, RecognitionOptions options,
-        IProgress<TranscriptUpdate>? progress, CancellationToken token, Action? onReady, int history = 0)
+    private RecognitionResult RunAutoStream(AudioModel model, ChannelReader<byte[]> audio, RecognitionOptions options,
+        IProgress<TranscriptUpdate>? progress, CancellationToken token, Action? onReady)
     {
         _streamConsumed = false;
-        return RunWithDevice(model, "streaming", history, NativeMemory.MaximumStreamFrames * sizeof(float), options, token,
-            backend => NativeOperation.Run(() => StreamCore(model, audio, backend, progress, token, onReady,
-                history == 0 ? NativeMemory.MaximumStreamFrames : 16000L * 120 * 60, history), CleanupStream),
+        return RunWithDevice(model, "streaming", 0, NativeMemory.MaximumStreamFrames * sizeof(float), options, token,
+            backend => NativeOperation.Run(() => StreamCore(model, audio, backend, progress, token, onReady), CleanupStream),
             () => _streamConsumed);
     }
 }

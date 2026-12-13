@@ -37,7 +37,7 @@ public sealed class NativeTestPathsTests
         Assert.Throws<PlatformNotSupportedException>(() => NativeTestPaths.Resolve(windows, architecture, "custom"));
 
     [Fact]
-    public async Task SpeakerDiscoveryRequiresOnlyTheSelectedPairAndCommonAssets()
+    public async Task SpeakerDiscoveryRequiresTheCompanionOnlyForPairedModels()
     {
         const string selected = "nemotron-asr-0.6b-q8";
         const string other = "kroko-en-64l-q8";
@@ -59,6 +59,11 @@ public sealed class NativeTestPathsTests
             Assert.DoesNotContain(Weight(other), missing);
             Assert.Null(SpeakerModelFactAttribute.MissingAssets(paths, selected));
             Assert.Contains(Weight(other), SpeakerModelFactAttribute.MissingAssets(paths, other));
+            File.Delete(Weight(AudioModelDefaults.DiarizationModelId));
+            const string vibeVoice = "vibevoice-streaming-1.5b-q4";
+            File.WriteAllBytes(Weight(vibeVoice), []);
+            Assert.Null(SpeakerModelFactAttribute.MissingAssets(paths, vibeVoice));
+            Assert.Contains(Weight(AudioModelDefaults.DiarizationModelId), SpeakerModelFactAttribute.MissingAssets(paths, selected));
         }
         finally
         {

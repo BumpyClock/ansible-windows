@@ -204,12 +204,16 @@ public sealed class SpeakerModelFactAttribute : FactAttribute
         if (!File.Exists(paths.Library)) missing.Add(paths.Library);
         if (!File.Exists(paths.Sample)) missing.Add(paths.Sample);
         var entries = NativeModelCatalog.LoadAsync(paths.Catalog).GetAwaiter().GetResult();
-        foreach (var id in new[] { modelId, AudioModelDefaults.DiarizationModelId })
+        var selected = entries.Single(entry => entry.Id == modelId);
+        CheckWeight(selected);
+        if (ModelSelectionPolicy.RequiresCompanion(new AudioModel { Id = modelId, Family = selected.Family }))
+            CheckWeight(entries.Single(entry => entry.Id == AudioModelDefaults.DiarizationModelId));
+        return missing.Count == 0 ? null : "Native integration assets absent: " + string.Join("; ", missing);
+
+        void CheckWeight(NativeModelEntry entry)
         {
-            var entry = entries.Single(value => value.Id == id);
             var path = Path.Combine(paths.Models, entry.Filename);
             if (!File.Exists(path)) missing.Add(path);
         }
-        return missing.Count == 0 ? null : "Native integration assets absent: " + string.Join("; ", missing);
     }
 }
