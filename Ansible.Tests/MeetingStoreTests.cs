@@ -17,8 +17,10 @@ public sealed class MeetingStoreTests : IDisposable
             Turns = [new("speaker_0", 1, 3, "First point"), new("speaker_1", 4, 5, "Reply"), new("speaker_0", 3661, 3662, "Next point", true)]
         };
         await store.SaveAsync(meeting);
-        await store.RenameAsync(meeting.Id, "Weekly planning");
-        await store.RenameSpeakerAsync(meeting.Id, "speaker_0", "Alex");
+        await store.RenameAsync(meeting.Id, " Weekly planning ");
+        await store.RenameSpeakerAsync(meeting.Id, "speaker_0", " Alex ");
+        await Assert.ThrowsAsync<ArgumentException>(() => store.RenameAsync(meeting.Id, new string('x', 501)));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.RenameSpeakerAsync(meeting.Id, "absent", "Pat"));
         var loaded = await store.LoadAsync(meeting.Id);
         Assert.Equal("Weekly planning", loaded.Title);
         Assert.Equal("Alex", loaded.GetSpeakerName("speaker_0"));
@@ -269,6 +271,19 @@ public sealed class MeetingStoreTests : IDisposable
         await Assert.ThrowsAsync<ArgumentException>(() => store.ExportAndRemoveAsync(meeting.Id, destination));
         Assert.Equal(meeting.Id, (await store.LoadAsync(meeting.Id)).Id);
         Assert.Single(Directory.GetFiles(_directory));
+    }
+
+    [Fact]
+    public async Task CleanupAcceptsLegacyBlankTurnsButCannotEraseSpeech()
+    {
+        var store = new MeetingStore(_directory);
+        var meeting = new MeetingDocument { Status = MeetingStatus.Completed, Turns =
+            [new("Speaker 0", 0, 1, ""), new("Speaker 1", 1, 2, "speech")] };
+        await store.SaveAsync(meeting);
+        var cleaned = await store.ApplyCleanupAsync(meeting.Id, ["", "Speech."]);
+        Assert.Equal("", cleaned.Turns[0].Text);
+        await Assert.ThrowsAsync<ArgumentException>(() => store.ApplyCleanupAsync(meeting.Id, ["", " "]));
+        Assert.Equal(meeting.Turns, (await store.RevertCleanupAsync(meeting.Id)).Turns);
     }
 
     [Fact]

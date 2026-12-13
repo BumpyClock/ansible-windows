@@ -22,7 +22,7 @@ internal sealed class UiSessionObserver : IDisposable
         _render = render;
         _level = level;
         session.StateChanged += OnState;
-        session.AudioLevelChanged += OnLevel;
+        if (_level is not null) session.AudioLevelChanged += OnLevel;
         OnState(session.State);
     }
 
@@ -52,6 +52,6 @@ internal sealed class UiSessionObserver : IDisposable
     {
         _disposed = true;
         _session.StateChanged -= OnState;
-        _session.AudioLevelChanged -= OnLevel;
+        if (_level is not null) _session.AudioLevelChanged -= OnLevel;
     }
 }

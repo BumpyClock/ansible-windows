@@ -88,7 +88,10 @@ public sealed class MeetingSpeakerMatcher
             .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var automatic = namesBySpeaker.Where(pair => evidence[pair.Key].ConsistentTurns >= 2 && !ambiguousNames.Contains(pair.Value))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-        return document with { AutoSpeakerNames = automatic };
+        var current = document.AutoSpeakerNames;
+        return automatic.Count == current.Count && automatic.All(pair =>
+            current.TryGetValue(pair.Key, out var name) && name == pair.Value)
+            ? document : document with { AutoSpeakerNames = automatic };
     }
 
     private static (string? Name, bool Conflicting) MatchWindow(MeetingTurn turn, MeetingSpeakerObservation[] observations)

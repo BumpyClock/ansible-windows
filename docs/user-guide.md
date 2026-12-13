@@ -623,8 +623,10 @@ does not send text. **Exit** cancels pending cleanup, waits for it to
 stop, and does not start a new cloud cleanup during shutdown. **Clean up wording**
 asks you to confirm the currently saved Settings provider and model. It does not
 edit those values in the meeting window. **Restore original wording** in the
-**More options (...)** menu remains. Failed, cancelled, or partial cleanup keeps
-the original wording. Cleanup success and failure are separate from recognition
+**More options (...)** menu restores the text from before the first cleanup
+and clears the saved alternate wording. Speaker names and timestamps stay
+intact. Failed, cancelled, or partial cleanup keeps the previous wording.
+Cleanup success and failure are separate from recognition
 errors. Review model output. It can be wrong.
 
 ## Meeting transcripts

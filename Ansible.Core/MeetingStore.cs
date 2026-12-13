@@ -157,42 +157,17 @@ public sealed class MeetingStore(string directory)
         }
     }
 
-    public Task<MeetingDocument> RenameAsync(Guid id, string title, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(title);
-        return UpdateAsync(id, document => document with { Title = title.Trim() }, cancellationToken);
-    }
+    public Task<MeetingDocument> RenameAsync(Guid id, string title, CancellationToken cancellationToken = default) =>
+        UpdateAsync(id, document => document.Rename(title), cancellationToken);
 
-    public Task<MeetingDocument> RenameSpeakerAsync(Guid id, string speakerId, string name, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(speakerId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        return UpdateAsync(id, document =>
-        {
-            if (!document.Turns.Any(turn => turn.SpeakerId == speakerId))
-                throw new ArgumentException("The speaker does not appear in this meeting.", nameof(speakerId));
-            var names = document.SpeakerNames.ToDictionary(pair => pair.Key, pair => pair.Value);
-            names[speakerId] = name.Trim();
-            return document with { SpeakerNames = names };
-        }, cancellationToken);
-    }
+    public Task<MeetingDocument> RenameSpeakerAsync(Guid id, string speakerId, string name, CancellationToken cancellationToken = default) =>
+        UpdateAsync(id, document => document.RenameSpeaker(speakerId, name), cancellationToken);
 
     public Task<MeetingDocument> ApplyCleanupAsync(Guid id, IReadOnlyList<string> texts, CancellationToken cancellationToken = default) =>
-        UpdateAsync(id, document =>
-        {
-            ArgumentNullException.ThrowIfNull(texts);
-            if (document.Status != MeetingStatus.Completed || document.Turns.Any(turn => turn.IsProvisional))
-                throw new InvalidOperationException("End the meeting and finish transcription before cleaning the transcript.");
-            if (texts.Count != document.Turns.Count || texts.Any(text => text is null || text.Contains('\0')) ||
-                texts.Where((text, index) => !string.IsNullOrWhiteSpace(document.Turns[index].Text)).Any(string.IsNullOrWhiteSpace))
-                throw new ArgumentException("Cleanup must contain one text result for every original turn.", nameof(texts));
-            return document with { Turns = document.Turns.Select((turn, index) => turn with
-                { OriginalText = turn.OriginalText ?? turn.Text, Text = texts[index] }).ToArray() };
-        }, cancellationToken);
+        UpdateAsync(id, document => document.ApplyCleanup(texts), cancellationToken);
 
     public Task<MeetingDocument> RevertCleanupAsync(Guid id, CancellationToken cancellationToken = default) =>
-        UpdateAsync(id, document => document with { Turns = document.Turns.Select(turn => turn.OriginalText is { } original
-            ? turn with { Text = original, OriginalText = null } : turn).ToArray() }, cancellationToken);
+        UpdateAsync(id, document => document.RevertCleanup(), cancellationToken);
 
     public static string ExportText(MeetingDocument document)
     {

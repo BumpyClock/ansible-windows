@@ -276,6 +276,7 @@ public sealed partial class MainWindow : Window
             var failures = await Task.Run(() => _meetingStore.MarkInterruptedSessionsAsync(token), token);
             token.ThrowIfCancellationRequested();
             _meetingRecoveryComplete = true;
+            _suggestions.Refresh();
             if (failures.Count > 0)
                 notice = new(NoticeSeverity.Warning, "Some saved transcripts unavailable",
                     "Open Meetings to export and remove unreadable files. New meetings are still available.");
@@ -511,15 +512,13 @@ public sealed partial class MainWindow : Window
         try { window.ApplyCapturePrivacy(_session.State.Settings.HideFromCapture); }
         catch (Exception error) { ShowCapturePrivacyFailure(error.Message); }
         _meetingWindows.Add((meeting, window, document?.Id));
-        meeting.StateChanged += state => DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_closed || _closing) return;
-            _suggestions.Refresh();
-        });
+        window.ActiveMeetingChanged += _suggestions.Refresh;
         window.Closed += async (_, _) =>
         {
             // Every close path disposes the session before allowing Window.Close.
+            window.ActiveMeetingChanged -= _suggestions.Refresh;
             _meetingWindows.RemoveAll(item => ReferenceEquals(item.window, window));
+            _suggestions.Refresh();
             var work = FinishClosedMeetingAsync();
             _meetingCloseTasks.Add(work);
             try { await work; }

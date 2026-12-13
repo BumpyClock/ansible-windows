@@ -920,16 +920,26 @@ public sealed class MeetingSessionTests : IDisposable
         var turn = Assert.Single(session.Document!.Turns);
         Assert.Equal(MeetingTimingQuality.Chunk, turn.TimingQuality);
         await Assert.ThrowsAsync<InvalidOperationException>(() => session.ApplyCleanupAsync(["Hello."]));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.RevertCleanupAsync());
         await session.RenameSpeakerAsync("Speaker 0", "Alex");
         await session.EndAsync();
         Assert.True(aligner.Disposed);
-        Assert.Equal(0.5, session.Document!.Turns[0].StartSeconds);
+        var original = session.Document!;
+        Assert.Equal(0.5, original.Turns[0].StartSeconds);
+        await Assert.ThrowsAsync<ArgumentException>(() => session.ApplyCleanupAsync([" "]));
+        await session.ApplyCleanupAsync(["Hello there!"]);
         await session.ApplyCleanupAsync(["Hello, there."]);
-        var saved = await new MeetingStore(_directory).LoadAsync(session.Document.Id);
+        var store = new MeetingStore(_directory);
+        var saved = await store.LoadAsync(original.Id);
         Assert.Equal("Hello there", saved.Turns[0].OriginalText);
         Assert.Equal("Hello, there.", saved.Turns[0].Text);
         Assert.Equal("Alex", saved.GetSpeakerName("Speaker 0"));
         Assert.Equal(0.5, saved.Turns[0].StartSeconds);
+        await session.RevertCleanupAsync();
+        Assert.Equal(original.Turns, session.Document!.Turns);
+        var restored = await store.LoadAsync(original.Id);
+        Assert.Equal(original.Turns, restored.Turns);
+        Assert.Equal("Alex", restored.GetSpeakerName("Speaker 0"));
     }
 
     [Fact]
