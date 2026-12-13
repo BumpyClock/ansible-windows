@@ -1,14 +1,16 @@
 [CmdletBinding()]
 param(
     [ValidateSet("nemotron", "kroko", "both")]
-    [string]$Model = "both"
+    [string]$Model = "both",
+    [ValidateSet("x64", "arm64")]
+    [string]$Architecture
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $root "Ansible.Tests\Ansible.Tests.csproj"
 $results = Join-Path $root ".runtime\validation\speaker-models"
-# Tests also accept DICTATION_NATIVE_DIRECTORY, DICTATION_MODELS_DIRECTORY and DICTATION_SAMPLE_PATH.
+$target = if ($Architecture) { @("--arch", $Architecture.ToLowerInvariant()) } else { @() }
 $models = switch ($Model) {
     "nemotron" { @("nemotron-asr-0.6b-q8") }
     "kroko" { @("kroko-en-64l-q8") }
@@ -22,7 +24,7 @@ foreach ($id in $models) {
     }
     $qualifiedName = "Ansible.Tests.NativeSpeakerModelTests.$method"
     $report = "$id-$([Guid]::NewGuid().ToString('N')).trx"
-    & dotnet test $project --no-restore --filter "FullyQualifiedName=$qualifiedName&Category=NativeIntegration" `
+    & dotnet test $project @target --filter "FullyQualifiedName=$qualifiedName&Category=NativeIntegration" `
         --logger "console;verbosity=normal" --logger "trx;LogFileName=$report" --results-directory $results
     if ($LASTEXITCODE -ne 0) { throw "Speaker model qualification failed for $id; not qualified." }
     $reportPath = Join-Path $results $report

@@ -21,28 +21,23 @@ public sealed class NativeDictionaryTests(ITestOutputHelper output)
     public async Task RecognizesPublicSampleWithNonEmptyDictionary(
         string modelId, string filename, string family, string mode, bool plainSpeech)
     {
-        var root = FindWorkspace();
-        var directory = ModelsDirectory(root);
+        var paths = NativeTestPaths.Current();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        var catalogPath = Path.Combine(root, "tools", "audio-models.json");
-        var entries = await NativeModelCatalog.LoadAsync(catalogPath, timeout.Token);
+        var entries = await NativeModelCatalog.LoadAsync(paths.Catalog, timeout.Token);
         var entry = Assert.Single(entries, candidate => candidate.Id == modelId);
         Assert.Equal(filename, entry.Filename);
         Assert.Equal(family, entry.Family);
         Assert.Equal(mode, entry.Mode);
         Assert.True(entry.SupportsCustomDictionary);
-        await using var engine = new NativeAudioEngine(
-            Path.Combine(root, ".runtime", "native", "audiocpp.dll"),
-            catalogPath, directory, threads: 2);
+        await using var engine = new NativeAudioEngine(paths.Library, paths.Catalog, paths.Models, threads: 2);
         var models = await engine.ConnectAsync(timeout.Token);
         var model = Assert.Single(models, candidate => candidate.Id == modelId);
         Assert.True(model.SupportsCustomDictionary);
         Assert.Equal(plainSpeech, model.HasPlainSpeechText);
         Assert.True(model.CanInsertDictation);
         var options = new RecognitionOptions(CustomDictionary: "Mother Nature\nUnited States", Backend: NativeBackend.Cpu);
-        var recording = Path.Combine(root, ".runtime", "validation", "sample_16k.wav");
         var input = new AudioInputReader();
-        var decoded = await input.ReadRecordingAsync(recording, timeout.Token);
+        var decoded = await input.ReadRecordingAsync(paths.Sample, timeout.Token);
         var wav = await engine.TranscribeAsync(model, decoded, options, null, timeout.Token);
         AssertResult(wav, plainSpeech);
         output.WriteLine($"WAV succeeded: model={modelId}; verified bytes={entry.Bytes}; SHA256={entry.Sha256}; dictionary nonempty=true; authoritative speech={wav.SpeechText is not null}.");
@@ -50,7 +45,7 @@ public sealed class NativeDictionaryTests(ITestOutputHelper output)
         {
             timeout.CancelAfter(TimeSpan.FromMinutes(3));
             var audio = Channel.CreateBounded<byte[]>(1);
-            await audio.Writer.WriteAsync(await input.ReadReplayAsync(recording, timeout.Token), timeout.Token);
+            await audio.Writer.WriteAsync(await input.ReadReplayAsync(paths.Sample, timeout.Token), timeout.Token);
             audio.Writer.Complete();
             var live = await engine.StreamAsync(model, audio.Reader, options, null, timeout.Token);
             AssertResult(live, plainSpeech);
@@ -69,21 +64,6 @@ public sealed class NativeDictionaryTests(ITestOutputHelper output)
             Assert.Equal(AudioMeter.CountWords(result.SpeechText), result.SpokenWords);
     }
 
-    private static string ModelsDirectory(string root) =>
-        Environment.GetEnvironmentVariable("DICTATION_MODELS_DIRECTORY") ?? Path.Combine(root, ".runtime", "models");
-
-    private static string FindWorkspace()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "tools", "audio-models.json")))
-                return directory.FullName;
-            directory = directory.Parent;
-        }
-        throw new DirectoryNotFoundException("Run dictionary integration tests from the POC workspace.");
-    }
-
     public sealed class InstalledDictionaryModelAttribute : DataAttribute
     {
         private readonly object[] _data;
@@ -91,7 +71,13 @@ public sealed class NativeDictionaryTests(ITestOutputHelper output)
         public InstalledDictionaryModelAttribute(string modelId, string filename, string family, string mode, bool plainSpeech)
         {
             _data = [modelId, filename, family, mode, plainSpeech];
-            var path = Path.Combine(ModelsDirectory(FindWorkspace()), filename);
+            var paths = NativeTestPaths.ForDiscovery(out var skip);
+            if (paths is null)
+            {
+                Skip = skip;
+                return;
+            }
+            var path = Path.Combine(paths.Models, filename);
             if (!File.Exists(path))
                 Skip = $"Native dictionary qualification unavailable for {modelId}: model weights are not installed at '{path}'. No download is performed.";
         }

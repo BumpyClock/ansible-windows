@@ -250,8 +250,10 @@ and the selected ASR plus `nemotron-3-diarization-q8`:
 .\tools\Test-SpeakerModels.ps1 -Model both
 ```
 
-The suite requires exactly one passing native test per selected model. Missing
-weights, DLL, or sample fail the run; tests are not skipped. On 2026-10-20,
+Pass `-Architecture arm64` or `-Architecture x64` to choose the test process.
+By default the process selects its matching native directory. The script
+requires exactly one executed, passing native test per selected model. It
+rejects a skipped test when weights, DLL, or sample are missing. On 2026-10-20,
 `.\tools\Test-SpeakerModels.ps1 -Model nemotron` parsed and then rejected a
 skipped test because local native assets were missing.
 

@@ -59,7 +59,7 @@ public sealed class NativeMeetingSourceTests
 
     private static async Task VerifySourcesAsync(bool includePlayback)
     {
-        var paths = SpeakerModelFactAttribute.Paths();
+        var paths = NativeTestPaths.Current();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         await using var engine = new NativeAudioEngine(paths.Library, paths.Catalog, paths.Models);
         var model = Assert.Single(await engine.ConnectAsync(timeout.Token), model => model.Id == "kroko-en-64l-q8");

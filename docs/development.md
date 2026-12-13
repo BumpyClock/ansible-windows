@@ -429,15 +429,19 @@ dotnet test .\Ansible.Tests\Ansible.Tests.csproj --filter 'FullyQualifiedName~Na
 ```
 
 Wait for each command to finish before starting the next. These tests use the
-public sample and do not open a microphone. `NativeStreamingDeliveryTests`
-accepts `DICTATION_MODELS_DIRECTORY` for an existing model folder;
-`NativeEngineTests` reads `.runtime\models`. They do not require the
-diarization companion.
+public sample without opening a microphone or loading a diarization companion.
+Native tests use the test process architecture. An ARM64 process loads
+`.runtime\native-arm64\audiocpp.dll`. An x64 process, including an emulated
+one, loads `.runtime\native\audiocpp.dll`. Use `dotnet test --arch arm64` or
+`--arch x64` to select the process. All native suites accept absolute paths in
+`DICTATION_NATIVE_DIRECTORY`, `DICTATION_MODELS_DIRECTORY` and
+`DICTATION_SAMPLE_PATH`. The library must match the process.
 
 Paired meeting speaker checks need the native DLL, the public sample, and the
-selected ASR plus `nemotron-3-diarization-q8`. The suite requires exactly one
-passing native test per selected model. Missing weights, DLL, or sample fail
-the run; tests are not skipped. This does not qualify GPU, multi-speaker, or
+selected ASR plus `nemotron-3-diarization-q8`. The script requires exactly one
+executed pass per selected model. It rejects a skipped test when assets are
+missing. Pass `-Architecture arm64` or `-Architecture x64` to select the test
+process. This does not qualify GPU, multi-speaker, or
 performance behavior. The paced two-minute CPU check runs separately through
 `dotnet test --filter "FullyQualifiedName~NemotronPairedCpuKeepsPace"` with
 the same native assets:

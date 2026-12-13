@@ -9,24 +9,19 @@ public sealed class NativeMeetingPipelineTests(ITestOutputHelper output)
     [Fact, Trait("Category", "NativeIntegration")]
     public async Task PublicSampleStreamsBeforeEndAndFinalizesWithCpuAlignment()
     {
-        var workspace = FindWorkspace();
-        var models = Environment.GetEnvironmentVariable("DICTATION_MODELS_DIRECTORY")
-            ?? Path.Combine(workspace, ".runtime", "models");
-        var library = Path.Combine(workspace, ".runtime", "native", "audiocpp.dll");
-        var catalog = Path.Combine(workspace, "tools", "audio-models.json");
+        var paths = NativeTestPaths.Current();
         var storeDirectory = Path.Combine(Path.GetTempPath(), "Ansible-native-meeting-" + Guid.NewGuid().ToString("N"));
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-        var pcm = await new AudioInputReader().ReadReplayAsync(
-            Path.Combine(workspace, ".runtime", "validation", "sample_16k.wav"), timeout.Token);
+        var pcm = await new AudioInputReader().ReadReplayAsync(paths.Sample, timeout.Token);
         var capture = new FakeMeetingCapture();
         capture.Send(pcm);
         var captures = new FakeMeetingCaptureFactory { Create = () => capture };
         var firstSpeech = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var timer = Stopwatch.StartNew();
         var session = new MeetingSession(
-            () => new NativeAudioEngine(library, catalog, models, threads: 4), captures,
+            () => new NativeAudioEngine(paths.Library, paths.Catalog, paths.Models, threads: 4), captures,
             new MeetingStore(storeDirectory), () => new RecognitionOptions(Backend: NativeBackend.Cpu),
-            alignerFactory: () => new NativeMeetingWordAligner(library, catalog, models, threads: 4),
+            alignerFactory: () => new NativeMeetingWordAligner(paths.Library, paths.Catalog, paths.Models, threads: 4),
             getModelId: () => "vibevoice-streaming-1.5b-q4");
         session.StateChanged += state =>
         {
@@ -76,16 +71,5 @@ public sealed class NativeMeetingPipelineTests(ITestOutputHelper output)
                 Directory.Delete(storeDirectory, recursive: true);
             }
         }
-    }
-
-    private static string FindWorkspace()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "tools", "audio-models.json"))) return directory.FullName;
-            directory = directory.Parent;
-        }
-        throw new DirectoryNotFoundException("Run this test in the application workspace.");
     }
 }
