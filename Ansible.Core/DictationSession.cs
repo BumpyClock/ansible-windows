@@ -291,12 +291,14 @@ public sealed class DictationSession
             RequireIdle();
             var updated = change(_state);
             updated.Settings.Validate();
-            var diagnosticsChanged = updated.Settings.LocalDiagnostics != _state.Settings.LocalDiagnostics;
+            var previous = _state;
             state = SetState(updated with { Notice = SaveSettings(updated.Settings, notice.Area) ?? notice });
-            if (diagnosticsChanged) Interlocked.Exchange(ref _usageDropped, 0);
-            _diagnostics?.SetEnabled(updated.Settings.LocalDiagnostics);
-            // A model or processor change prepares the new session; other settings leave it resident.
-            KeepEngineWarm();
+            if (previous.Settings.LocalDiagnostics != state.Settings.LocalDiagnostics)
+            {
+                Interlocked.Exchange(ref _usageDropped, 0);
+                _diagnostics?.SetEnabled(state.Settings.LocalDiagnostics);
+            }
+            if (PreloadKey(previous) != PreloadKey(state)) KeepEngineWarm();
         }
         Publish(state);
     }
@@ -830,16 +832,20 @@ public sealed class DictationSession
         lock (_gate) { EnsureCurrent(operation); }
     }
 
-    // Requires _gate. Prepares the selected dictation model in the background and restarts the idle countdown.
+    private static (int Model, NativeBackend Backend, bool Hotwords) PreloadKey(SessionSnapshot state) =>
+        (state.SelectedIndex, state.Settings.Backend, PreloadHotwords(state).Length != 0);
+
+    private static string PreloadHotwords(SessionSnapshot state) =>
+        state.SelectedModel is { Family: "kroko_asr", SupportsCustomDictionary: true } model &&
+        CustomVocabulary.ModelCompatibilityError(model, state.Settings.CustomDictionary) is null
+            ? state.Settings.CustomDictionary : "";
+
     private void KeepEngineWarm()
     {
         if (_closing || _state.MeetingActive || _engine is null || _operation is not null || _recovery is not null) { return; }
         if (_state.SelectedModel is { SupportsMicrophone: true } model)
         {
-            // Kroko hotwords change the decoder and its qualification key, so preload with dictation's vocabulary.
-            var dictionary = CustomVocabulary.ModelCompatibilityError(model, _state.Settings.CustomDictionary) is null
-                ? ModelSelectionPolicy.EffectiveDictionary(model, _state.Settings.CustomDictionary) : "";
-            var options = new RecognitionOptions(_state.Language, dictionary, _state.Settings.Backend);
+            var options = new RecognitionOptions(_state.Language, PreloadHotwords(_state), _state.Settings.Backend);
             if (_diagnostics?.CurrentGeneration is { } generation)
                 options = options with { Diagnostics = new(_diagnostics, generation, Guid.NewGuid(), options.Backend,
                     backgroundPreload: true) };
